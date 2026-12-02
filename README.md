@@ -10,6 +10,7 @@ They work **offline**: KaTeX is bundled in `assets/katex/`, so no internet is ne
 | 2 | Dynamic Programming | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-02-dynamic-programming/) · [PDF](lecture-02-dynamic-programming/Dynamic%20Programming.pdf) |
 | 3 | Model-Free Prediction | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-03-model-free-prediction/) |
 | 6 | Policy Gradient Methods I | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-06-policy-gradient-1/) |
+| 7 | Policy Gradient Methods II | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-07-policy-gradient-2/) |
 
 ```
 RL-UTN/
@@ -24,7 +25,8 @@ RL-UTN/
 ├── _template/         a starter deck with every building block; copy it for a new lecture
 ├── lecture-02-dynamic-programming/
 ├── lecture-03-model-free-prediction/
-└── lecture-06-policy-gradient-1/
+├── lecture-06-policy-gradient-1/
+└── lecture-07-policy-gradient-2/
 ```
 
 ## Presenting

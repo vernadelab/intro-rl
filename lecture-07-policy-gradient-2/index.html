@@ -1,0 +1,851 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy Gradient Methods II</title>
+<link rel="stylesheet" href="../assets/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/theme.css">
+<style>
+  .slide table.caus-table { font-size: 24px; }
+  .slide table.caus-table th, .slide table.caus-table td { text-align: center; padding: 8px 22px; }
+  .caus-table td.keep { color: var(--accent); font-weight: 700; background: var(--accent-bg); }
+  .caus-table td.drop { color: var(--ink-faint); background: var(--paper-warm); font-size: .8em; }
+  .deck > .slide-hidden { display: none; }
+  .colhead { font-size: 15px; letter-spacing: .12em; text-transform: uppercase; font-weight: 700; color: var(--ink-faint); margin-bottom: -6px; }
+  .bst, .bst-t { display: none; }
+  .bp-table td, .bp-table th { font-size: 18px; padding: 6px 10px; line-height: 1.25; }
+  .bp-table td:first-child { font-weight: 600; white-space: nowrap; }
+  table.thm-rows { border: none; width: 100%; margin: 2px 0 0; }
+  table.thm-rows td { border: none; background: transparent; padding: 7px 8px 7px 0; vertical-align: middle; }
+  table.thm-rows td:first-child { width: 38%; }
+  .vst, .vst-t { display: none; }
+  .slide:has(.v-switch.visible) .vfix, .slide:has(.v-switch.visible) .vfix-t { display: none; }
+  .slide:has(.v-switch.visible) .vst, .slide:has(.v-switch.visible) .vst-t { display: inline; }
+  .bl-table td { font-size: 19px; padding: 5px 10px; line-height: 1.25; }
+  tr.bl-group td { font-size: 15px; font-style: italic; font-weight: 600; color: var(--ink-faint); padding-top: 10px; }
+  .slide:has(.b-switch.visible) .bfix, .slide:has(.b-switch.visible) .bfix-t { display: none; }
+  .slide:has(.b-switch.visible) .bst, .slide:has(.b-switch.visible) .bst-t { display: inline; }
+  .goto-btn { font: 600 16px var(--font-text); padding: 4px 12px; border-radius: 8px; border: 1.5px solid var(--accent); background: #fff; color: var(--accent); cursor: pointer; vertical-align: 2px; margin-left: 6px; }
+  .goto-btn:hover { background: var(--accent-bg); }
+  .goto-row { position: absolute; right: var(--pad-x); top: 26px; }
+  @media print { .goto-btn { display: none; } }
+  .pg-hl { background: #fff2a8; border-radius: 4px; padding: 0 3px; }
+  .pg-stack .pg-step .katex-display { margin: 0.15em 0; text-align: left; }
+  .pg-stack .pg-step .katex-display > .katex { text-align: left; padding-left: 6px; }
+  .pg-stack .pg-note { font-size: 16px; color: var(--ink-soft); padding-left: 30px; margin: -2px 0 6px; line-height: 1.3; }
+</style>
+</head>
+<!-- DRAFT. Main line: REINFORCE (reward-to-go, fixed baseline) → PG theorem with Q → advantage → learned V → actor–critic → advantage estimators. State-action view (occupancy measure) in the appendix. Regularised RL hidden: moves to Lecture 8. -->
+<body data-lecture="RL · Lecture 7 · Policy Gradient Methods II" data-author="Claire Vernade">
+<main class="deck">
+
+<section class="slide title-slide">
+  <h1>Policy Gradient Methods II</h1>
+  <div class="subtitle">Reinforcement Learning · Lecture 7</div>
+  <div class="author">Claire Vernade</div>
+  <div class="affil">University of Technology Nuremberg</div>
+  <div class="date">3 December 2026</div>
+</section>
+
+<section class="slide-hidden">
+  <h2>Today</h2>
+  <div class="cols c-60-40 middle">
+    <ol>
+      <li><b>Beyond basic REINFORCE</b>: the best baseline, the policy gradient theorem, the advantage</li>
+      <li><b>Learning the baseline</b>: regression on the returns</li>
+      <li><b>Actor–critic</b>: learn $Q$ with the Bellman equation, plug it into the gradient</li>
+      <li><b>Advantage estimators</b>: from Monte Carlo to TD</li>
+    </ol>
+    <div class="box theorem"><span class="box-title">Today's question</span>
+      The gradient needs $Q^{\pi_\theta}$ (and $V^{\pi_\theta}$ as a baseline). We know neither: can we <b>learn</b> them while we learn the policy?</div>
+  </div>
+  <aside class="notes">Hidden: the plan is on the recap slide. Regularised RL and the soft Bellman equations move to Lecture 8, where they open Soft Actor-Critic. The occupancy-measure view of the PG theorem is in the appendix.</aside>
+</section>
+
+<section class="slide" id="recap">
+  <h2><span class="kicker">Recap</span>Where we are</h2>
+  <div style="font-size:26px; margin:-10px 0 -6px">$$\hat g = \sum_{t} \gamma^t \big(\htmlClass{pg-hl}{G_t} - \crew{b(S_t)}\big)\, \nabla_\theta \log \pi_\theta(A_t|S_t)$$</div>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px">
+    <div class="box definition small" style="margin:0"><span class="box-title">A · The reward-to-go $G_t$</span>
+      One sampled return after $(S_t, A_t)$: unbiased, but <b>noisy</b> (Lecture 6).</div>
+    <div class="box definition small" style="margin:0"><span class="box-title">B · The baseline $\crew{b(S_t)}$</span>
+      Any function of the state, <b>arbitrary</b> so far: always unbiased (exercise session).</div>
+  </div>
+  <div class="box theorem fragment" style="margin-top:12px; font-size:20px"><span class="box-title">Goal: reduce the variance. Two directions = today's plan</span>
+    <ol style="margin:4px 0 0">
+      <li class="fragment"><b>Reduce the variance of the $G_t$ terms</b>: a learned estimate of $Q$. <span class="muted">Part 1, actor–critic.</span></li>
+      <li class="fragment"><b>Use the baseline efficiently</b>: which $b$? The value function, the advantage, the TD error. <span class="muted">Part 2.</span></li>
+      <li class="fragment">Then: what changes with <b>neural networks</b> <span class="muted">(Part 3)</span>, and how to <b>control the improvement step</b> <span class="muted">(Part 4)</span>.</li>
+    </ol>
+  </div>
+  <aside class="notes">One slide only: recall the two ingredients from Lecture 6 and the exercise session. Both are unbiased; the whole lecture is about variance. Direction 1 attacks G_t, direction 2 attacks b.</aside>
+</section>
+
+<section class="slide section">
+  <div class="num">Part 1</div>
+  <h2>Actor–critic</h2>
+  <p>Replace the noisy $G_t$ by a learned $Q$.</p>
+</section>
+
+<section class="slide">
+  <h2>The policy gradient theorem</h2>
+  <div class="pg-stack" style="font-size:24px">
+    <div class="pg-step">
+      <div>$$\nabla_\theta J(\theta) = \sum_t \gamma^t\, \E\big[\, \htmlClass{pg-hl}{G_t}\; \nabla_\theta \log \pi_\theta(A_t|S_t) \big]$$</div>
+      <div class="pg-note">REINFORCE with reward-to-go (Lecture 6). Look at one term $t$.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\textcolor{#8a9086}{\nabla_\theta J(\theta)} = \sum_t \gamma^t\, \E\Big[\, \htmlClass{pg-hl}{\E\big[G_t \,\big|\, S_0, A_0, \dots, S_t, A_t\big]}\; \nabla_\theta \log \pi_\theta(A_t|S_t) \Big]$$</div>
+      <div class="pg-note"><b>Tower rule</b>, in two stages: first everything up to the action $A_t$, then what comes after. The score is fixed once $(S_t, A_t)$ is known: it comes out of the inner average.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\textcolor{#8a9086}{\nabla_\theta J(\theta)} = \sum_t \gamma^t\, \E\big[\, \htmlClass{pg-hl}{Q^{\pi_\theta}(S_t, A_t)}\; \nabla_\theta \log \pi_\theta(A_t|S_t) \big]$$</div>
+      <div class="pg-note"><b>Markov property</b>: what happens after $t$ depends only on $(S_t, A_t)$. The average return from there is the action value (Lecture 3).</div>
+    </div>
+  </div>
+  <div class="box theorem fragment" style="margin-top:6px"><span class="box-title">Policy gradient theorem (Sutton, McAllester, Singh, Mansour, 2000)</span>
+    $$\nabla_\theta J(\theta) = \E_{\tau\sim p_\theta}\Big[\sum_{t} \gamma^t\, Q^{\pi_\theta}(S_t,A_t)\; \nabla_\theta \log \pi_\theta(A_t|S_t)\Big]$$
+    <span class="small">Read backwards: in REINFORCE, $G_t$ is a <b>one-sample Monte Carlo estimate</b> of $Q^{\pi_\theta}(S_t, A_t)$. Any better estimate of $Q$ can be plugged in instead.</span>
+  </div>
+  <aside class="notes">Same two-stage argument as causality last week: stage 1 = the history up to and including A_t (the "stake" is now the score), stage 2 = what comes after (averaged, gives Q). The state-action form with the occupancy measure, (1/(1−γ)) E_{(s,a)∼d^π}[Q ∇log π], is in the appendix, with two proofs.</aside>
+</section>
+
+<section class="slide" id="ac-idea">
+  <h2>Actor–critic: a learned $Q$ in the PG theorem</h2>
+  <div style="font-size:24px">$$\nabla_\theta J(\theta) = \E\Big[\sum_t \gamma^t\, \htmlClass{pg-hl}{Q^{\pi_\theta}(S_t,A_t)}\, \nabla_\theta \log \pi_\theta(A_t|S_t)\Big]
+  \quad\longrightarrow\quad
+  \hat g = \sum_t \gamma^t\, \htmlClass{pg-hl}{Q_{\cfut{w}}(S_t,A_t)}\, \nabla_\theta \log \pi_\theta(A_t|S_t)$$</div>
+  <p class="small" style="margin-top:0">REINFORCE plugs in one sample, $G_t$. Actor–critic plugs in a <b>learned</b> function $Q_w \approx Q^{\pi_\theta}$, obtained <b>separately</b>. No baseline needed for the idea.</p>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px">
+    <div class="box theorem fragment small" style="margin:0"><span class="box-title">Actor: the policy $\pi_\theta$</span>
+      Generates the data. Takes a policy-gradient step on its own samples $(S_t, A_t)$, with $Q_w$ <b>held fixed</b>.</div>
+    <div class="box definition fragment small" style="margin:0"><span class="box-title">Critic: $Q_w \approx Q^{\pi_\theta}$</span>
+      A separate <b>policy evaluation</b> problem (Lecture 3). Simplest: regress $Q_w(S_t,A_t)$ on the returns $G_t$ (Monte Carlo). Or use a TD target.</div>
+  </div>
+  <ul class="small fragment" style="margin-top:12px">
+    <li>Even fitted on the same returns, $Q_w(s,a)$ <b>averages</b> over all visits of $(s,a)$: much less noisy than one $G_t$.</li>
+    <li>But $Q_w \neq Q^{\pi_\theta}$: the gradient is <b>biased</b> (when is it not? Part 3).</li>
+  </ul>
+  <aside class="notes">Actor–critic is more general than learning a baseline: even without any baseline, the point is to replace the Monte Carlo sample G_t of Q by a learned critic Q_w, fitted by TD (squared Bellman error). The actor step uses the actor's own samples and treats Q_w as a fixed function. Baselines can be added on top: Part 2. The critic can be fitted by MC regression (here) or TD (Part 2 for V, Part 3 for Q).</aside>
+</section>
+
+<section class="slide">
+  <h2>Q actor–critic: two ways to learn the critic</h2>
+  <div class="box discuss" style="margin:0 0 10px; font-size:19px; padding-top:8px; padding-bottom:8px"><span class="box-title">Reminder (Lecture 3): evaluating the actor's policy is policy evaluation</span>
+    <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px">
+      <div><b>Monte Carlo</b>: from <b>full trajectories</b>, target $G_t$.<br>No bias, high variance.</div>
+      <div><b>TD</b>: <b>step by step</b>, target $R + \gamma\, Q_w(S',A')$.<br>Biased (bootstrapping), lower variance.</div>
+    </div>
+  </div>
+  <p class="small fragment" style="margin:0 0 8px">Both options exist for actor–critic:</p>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px; align-items: start">
+    <div class="box algo fragment" style="margin:0; font-size:19px; line-height:1.3"><span class="box-title">Monte Carlo critic</span>
+      <ol>
+        <li>Run $\pi_\theta$: trajectories $(S_t, A_t, R_{t+1})_t$, returns $G_t$</li>
+        <li><b>Critic</b> (policy evaluation): fit $Q_w(S_t,A_t) \approx G_t$<br>$w \leftarrow w + \beta \sum_t \big(G_t - Q_w(S_t,A_t)\big) \nabla_w Q_w(S_t,A_t)$</li>
+        <li><b>Actor</b>, with $Q_w$ fixed:<br>$\theta \leftarrow \theta + \alpha \sum_t \gamma^t\, Q_w(S_t,A_t)\, \nabla_\theta \log \pi_\theta(A_t|S_t)$</li>
+        <li>Repeat</li>
+      </ol>
+    </div>
+    <div class="box algo fragment" style="margin:0; font-size:19px; line-height:1.3"><span class="box-title">TD critic (SARSA target), online</span>
+      <ol>
+        <li>In $S$, sample $A \sim \pi_\theta(\cdot|S)$, observe $R, S'$, sample $A' \sim \pi_\theta(\cdot|S')$</li>
+        <li><b>Critic</b>: $\delta \leftarrow R + \gamma Q_w(S',A') - Q_w(S,A)$<br>$w \leftarrow w + \beta\, \delta\, \nabla_w Q_w(S,A)$</li>
+        <li><b>Actor</b>, with $Q_w$ fixed:<br>$\theta \leftarrow \theta + \alpha\, I\, Q_w(S,A)\, \nabla_\theta \log \pi_\theta(A|S)$, $\;I \leftarrow \gamma I$</li>
+        <li>$S \leftarrow S'$, $A \leftarrow A'$</li>
+      </ol>
+
+    </div>
+  </div>
+  <aside class="notes">Open with the reminder: evaluating the actor is policy evaluation, and Lecture 3 gave two answers, MC (full trajectories, unbiased, high variance) and TD (step by step, bootstrapped, biased, lower variance). Two sets of parameters: critic w, actor θ. Two step sizes: the critic usually learns faster (β > α), so the actor sees a nearly converged Q_w. Left: the simplest actor–critic, the critic is Monte Carlo regression (Lecture 3, MC prediction), the actor is the PG-theorem estimator with Q_w plugged in. Right: the same with a TD critic, one step at a time; the target uses the actor's next action A' (policy evaluation, not the max of Q-learning). Same template as Georg's "action-value actor-critic" (after D. Silver).</aside>
+</section>
+
+<section class="slide section">
+  <div class="num">Part 2</div>
+  <h2>Further reducing the variance: use the baseline efficiently</h2>
+  <p>The value function, the advantage, and the TD error.</p>
+</section>
+
+<section class="slide" id="pg-baseline">
+  <h2>The policy gradient theorem with a baseline</h2>
+  <div class="eq-big">$$\nabla_\theta J(\theta) = \E\Big[\sum_t \gamma^t \big(Q^{\pi_\theta}(S_t,A_t) - \crew{b(S_t)}\big)\, \nabla_\theta \log \pi_\theta(A_t|S_t)\Big]$$</div>
+  <p class="small" style="margin:0">For any $\crew{b}$ that depends on the state, <b>not on the action</b>. Why the extra term vanishes, for each $t$:</p>
+  <div class="pg-stack" style="font-size:23px">
+    <div class="pg-step fragment">
+      <div>$$\E\big[\crew{b(S_t)}\, \nabla_\theta \log \pi_\theta(A_t|S_t)\big] = \E\Big[\crew{b(S_t)}\; \htmlClass{pg-hl}{\E\big[\nabla_\theta \log \pi_\theta(A_t|S_t) \,\big|\, S_t\big]}\Big]$$</div>
+      <div class="pg-note"><b>Tower rule</b>: given $S_t$, $\crew{b(S_t)}$ is a constant and comes out.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\htmlClass{pg-hl}{\E\big[\nabla_\theta \log \pi_\theta(A|s)\big]} = \sum_a \pi_\theta(a|s)\, \frac{\nabla_\theta \pi_\theta(a|s)}{\pi_\theta(a|s)} = \nabla_\theta \underbrace{\sum_a \pi_\theta(a|s)}_{=\,1} = 0$$</div>
+      <div class="pg-note">The <b>score has mean zero</b> in every state (Lecture 6).</div>
+    </div>
+  </div>
+  <p class="small fragment" style="margin-top:4px">Holds with $G_t$ (REINFORCE) or $Q_w$ (actor–critic) in place of $Q^{\pi_\theta}$: the baseline term is the same. <button class="goto-btn" onclick="event.stopPropagation(); RLDeck.go(RLDeck.slides.indexOf(document.getElementById('app-baselines')))">Baselines in detail →</button></p>
+  <aside class="notes">The baseline from the exercise session, now in the PG-theorem form and with b allowed to depend on the state. The argument only needs b to be fixed once S_t is known. Appendix A has the side-by-side version (full return / reward-to-go, fixed b then b(S_t)) and the maze demo. Next: which b?</aside>
+</section>
+
+<section class="slide" id="best-baseline">
+  <h2>Which baseline? The value function</h2>
+  <p class="small" style="margin-bottom:4px">The step-$t$ term $\gamma^t \big(G_t - \crew{b(S_t)}\big)\nabla_\theta \log \pi_\theta(A_t|S_t)$ is small when $G_t - \crew{b(S_t)}$ is small.</p>
+  <div class="cols" style="grid-template-columns: minmax(0,1.1fr) minmax(0,1fr); gap: 32px; align-items: start">
+    <div>
+      <div class="box theorem" style="margin-top:6px"><span class="box-title">A least-squares problem, one per state</span>
+        $$\min_{b}\; \E\big[(G_t - b)^2 \,\big|\, S_t = s\big]$$
+        <div class="fragment">Derivative: $\;-2\,\E\big[G_t - b \,\big|\, S_t = s\big] = 0$
+        $$b^\star(s) = \E\big[G_t \,\big|\, S_t = s\big] = \crew{V^{\pi_\theta}(s)}$$</div>
+      </div>
+    </div>
+    <div class="small">
+      <p class="fragment" style="margin-top:6px">The value function is the <b>best prediction</b> of the return from $s$: the mean minimises the squared error.</p>
+      <p class="fragment">Then $G_t - V^{\pi_\theta}(S_t)$ says whether the trajectory did <b>better or worse than usual from here</b>.</p>
+      <p class="fragment" style="font-size:16px; color:var(--ink-soft)">Not exactly variance-optimal: the exact minimiser also weights by $\|\nabla_\theta \log \pi_\theta\|^2$. $V^{\pi_\theta}$ is the standard choice. In the maze: error 2.4 with $b = J(\theta)$, 1.2 with $V^{\pi_\theta}(s)$.</p>
+    </div>
+  </div>
+  <div class="box practice fragment" style="margin-top:10px"><span class="box-title">But</span>
+    We do not know $V^{\pi_\theta}$: it depends on the model and on the current policy. Learn it too: later in this part.
+  </div>
+  <aside class="notes">Variance of the step-t term given S_t = s is γ^{2t} E[(G_t − b)² ‖∇log π‖² | s]. If we ignore the score weight (or if it is roughly independent of G_t given s), this is a least-squares problem and the answer is the conditional mean, V^π(s). The exact minimiser is b*(s) = E[‖∇log π‖² G_t | s] / E[‖∇log π‖² | s], almost never used in practice. Maze numbers from the appendix demo (One θ, four baselines) at θ = (1, 0). Next: what Q − V means.</aside>
+</section>
+
+<section class="slide">
+  <h2>The advantage</h2>
+  <div class="box definition" style="margin-top:0"><span class="box-title">With the value baseline $b(S_t) = V^{\pi_\theta}(S_t)$</span>
+    <div class="cols" style="grid-template-columns: minmax(0,0.85fr) minmax(0,1.15fr); gap: 24px; font-size:20px; align-items:center">
+      <div><b>Definition</b> (advantage)
+        $$A^{\pi_\theta}(S,A) = Q^{\pi_\theta}(S,A) - V^{\pi_\theta}(S)$$
+        How much better $A$ is than the policy's average in $S$.</div>
+      <div>$$\nabla_\theta J(\theta) = \E\Big[\sum_t \gamma^t\, A^{\pi_\theta}(S_t,A_t)\, \nabla_\theta \log \pi_\theta(A_t|S_t)\Big]$$
+        Push up actions <b>better than average in their state</b>, push down the others.</div>
+    </div>
+  </div>
+  <p class="fragment" style="font-size:22px; margin:10px 0 0"><b>How can we estimate the advantage?</b> <span class="muted">We know neither $Q^{\pi_\theta}$ nor $V^{\pi_\theta}$.</span></p>
+  <div class="pg-stack fragment" style="font-size:22px">
+    <div class="pg-step">
+      <div>$$\delta^{\pi_\theta}(S,A) = R + \gamma V^{\pi_\theta}(S') - V^{\pi_\theta}(S)$$</div>
+      <div class="pg-note">The <b>TD error</b> of one transition $(S,A,R,S')$, with the true value function.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\E\big[\delta^{\pi_\theta}(S,A) \,\big|\, S, A\big] = \htmlClass{pg-hl}{\E\big[R + \gamma V^{\pi_\theta}(S') \,\big|\, S, A\big]} - V^{\pi_\theta}(S) = \htmlClass{pg-hl}{Q^{\pi_\theta}(S,A)} - V^{\pi_\theta}(S) = A^{\pi_\theta}(S,A)$$</div>
+      <div class="pg-note"><b>Bellman equation</b> for $Q^{\pi_\theta}$ (Lecture 3): one step, then the value of where we land.</div>
+    </div>
+  </div>
+  <p class="small fragment" style="margin-top:2px">$\delta^{\pi_\theta}(S,A)$ is a one-sample estimate of $A^{\pi_\theta}(S,A)$ that needs <b>only $V$</b>, and only one step of noise (compare $G_t - V^{\pi_\theta}(S_t)$: a whole trajectory of noise).</p>
+  <aside class="notes">One box for the definition and the advantage form of the PG theorem. Then the question, and the TD argument (Georg's "TD-error as advantage"). Write δ(S,A) in parallel with A(S,A): δ is a random variable attached to the pair (S,A) through the next step. The key step is the Bellman equation for Q^π. Both δ and G_t − V(S_t) are unbiased for A given (S,A); δ has much less variance. Next: replace V^π by a learned critic V_w.</aside>
+</section>
+
+<section class="slide">
+  <h2>Advantage actor–critic</h2>
+  <p class="small" style="margin-bottom:0">Replace $V^{\pi_\theta}$ by a critic $V_w$, learned by TD (Lecture 3):</p>
+  <div style="font-size:24px">$$\delta_w(S,A) = R + \gamma V_w(S') - V_w(S) \;\approx\; A^{\pi_\theta}(S,A)$$</div>
+  <p class="small" style="margin-top:0">Unbiased if $V_w = V^{\pi_\theta}$, <b>biased</b> otherwise. One critic is enough.</p>
+  <div class="box algo small"><span class="box-title">One-step advantage actor–critic (Sutton &amp; Barto, §13.5)</span>
+    <ol>
+      <li>Observe $S$, sample $A \sim \pi_\theta(\cdot|S)$, observe $R, S'$</li>
+      <li>$\delta \leftarrow \delta_w(S,A) = R + \gamma V_w(S') - V_w(S)$ <span class="muted">(0 for $V_w(S')$ if $S'$ is terminal)</span></li>
+      <li><b>Critic</b>: $w \leftarrow w + \beta\, \delta\, \nabla_w V_w(S)$</li>
+      <li><b>Actor</b>: $\theta \leftarrow \theta + \alpha\, I\, \delta\, \nabla_\theta \log \pi_\theta(A|S)$, $\;I \leftarrow \gamma I$</li>
+    </ol>
+  </div>
+  <p class="small" style="margin-top:6px">The critic $V_w$ plays both roles: it builds the estimate of $Q$ ($R + \gamma V_w(S')$) <b>and</b> the baseline ($V_w(S)$). A2C/A3C (Mnih et al., 2016) are batched versions.</p>
+  <aside class="notes">This is the version in Sutton &amp; Barto and the one most implementations use (A2C, PPO's critic). The critic step is TD(0) for V^π; the actor step plugs δ_w into the advantage form of the PG theorem.</aside>
+</section>
+
+<section class="slide section">
+  <div class="num">Part 3</div>
+  <h2>With neural networks</h2>
+  <p>So far everything could be tabular. What changes with function approximation?</p>
+</section>
+
+<section class="slide" id="cheetah">
+  <h2><span class="kicker">Running example</span>The half-cheetah</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,0.85fr) minmax(0,1.15fr); gap: 28px; align-items:start">
+    <div>
+      <svg viewBox="0 0 420 250" style="width:100%; height:auto" aria-label="Half-cheetah schematic">
+  <line x1="0" y1="228" x2="420" y2="228" stroke="#c9ccc4" stroke-width="2"/>
+  <g stroke="#5b6157" stroke-width="9" stroke-linecap="round" fill="none">
+    <line x1="90" y1="80" x2="320" y2="80"/>
+    <line x1="320" y1="80" x2="360" y2="58"/>
+    <polyline points="90,80 60,140 95,190 70,226"/>
+    <polyline points="300,80 320,140 290,190 318,226"/>
+  </g>
+  <circle cx="370" cy="54" r="15" fill="#5b6157"/>
+  <circle cx="90" cy="80" r="7" fill="#fff" stroke="#b5541c" stroke-width="2.5"/><text x="32" y="68" font-size="15" fill="#b5541c">bthigh</text><circle cx="60" cy="140" r="7" fill="#fff" stroke="#b5541c" stroke-width="2.5"/><text x="6" y="144" font-size="15" fill="#b5541c">bshin</text><circle cx="95" cy="190" r="7" fill="#fff" stroke="#b5541c" stroke-width="2.5"/><text x="107" y="190" font-size="15" fill="#b5541c">bfoot</text>
+  <circle cx="300" cy="80" r="7" fill="#fff" stroke="#b5541c" stroke-width="2.5"/><text x="292" y="66" font-size="15" fill="#b5541c">fthigh</text><circle cx="320" cy="140" r="7" fill="#fff" stroke="#b5541c" stroke-width="2.5"/><text x="332" y="144" font-size="15" fill="#b5541c">fshin</text><circle cx="290" cy="190" r="7" fill="#fff" stroke="#b5541c" stroke-width="2.5"/><text x="238" y="190" font-size="15" fill="#b5541c">ffoot</text>
+  <path d="M160,40 L250,40" stroke="#2f5a24" stroke-width="3" marker-end="url(#chA)"/>
+  <defs><marker id="chA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f5a24"/></marker></defs>
+  <text x="205" y="28" text-anchor="middle" font-size="16" fill="#2f5a24">forward speed v</text>
+</svg>
+      <p class="muted" style="font-size:15px; margin:4px 0 0">A planar robot in the MuJoCo simulator (DeepMind Control Suite). Six actuated joints, marked in orange.</p>
+    </div>
+    <div style="font-size:19px; line-height:1.35">
+      <ul style="margin-top:0">
+        <li><b>State</b> $s \in \R^{17}$: height and angle of the torso, the 6 joint angles, and 9 velocities.</li>
+        <li><b>Action</b> $a \in [-1,1]^6$: one <b>torque</b> per joint. Continuous: no argmax over actions.</li>
+        <li><b>Reward</b>: forward speed, $r = \min\big(\max(v,0)/10,\, 1\big)$ per step of $0.01$ s. Episodes of 1000 steps, so the return is at most 1000.</li>
+      </ul>
+      <div class="box definition fragment" style="margin:8px 0 0"><span class="box-title">Gaussian policy</span>
+        $$u \sim \mathcal{N}\big(\cpol{\mu_\theta(s)},\, \mathrm{diag}\,\cpol{\sigma_\theta(s)}^2\big), \qquad a = \tanh(u) \in [-1,1]^6$$
+        <span style="font-size:17px">$\mu_\theta$ and $\log\sigma_\theta$: two heads of one network, $17 \to 256 \to 256$ (ReLU). The score is explicit, e.g. $\nabla_{\mu} \log \mathcal{N}(u; \mu, \sigma^2) = (u - \mu)/\sigma^2$.</span>
+      </div>
+      <p class="fragment" style="font-size:17px; margin:8px 0 0">Critic $Q_w(s,a)$: a network $(17+6) \to 256 \to 256 \to 1$. Trained with soft actor–critic (next week): the cheetah runs after about 200k samples.</p>
+    </div>
+  </div>
+  <aside class="notes">Running example of the INFORMS tutorial (Vernade, Eberhard, White, Dörfler, Szepesvári, Krstic, Muehlebach, 2026; code: github.com/onnoeberhard/forlac-tutorial). Environment from MuJoCo Playground / DM Control: observation = qpos[1:] (8) and qvel (9); 6 motors with gears 120/90/60 (back) and 90/60/30 (front); reward = tolerance on the torso's forward velocity, linear up to 10 m/s. In the code the squashing is an affine sigmoid onto [−1, 1], which is tanh(u/2): same thing. log σ is soft-clamped to [−10, 2]. Everything we said so far was tabular in principle; here both actor and critic are neural networks.</aside>
+</section>
+
+<section class="slide">
+  <h2>Compatible function approximation</h2>
+  <div class="box theorem"><span class="box-title">Theorem (Sutton, McAllester, Singh, Mansour, 2000)</span>
+    <table class="thm-rows" style="font-size:22px">
+      <tr><td><b>If (1)</b> the critic is <b>compatible</b> with the policy</td><td>$\nabla_w Q_w(s,a) = \nabla_\theta \log \pi_\theta(a|s)$, i.e. $Q_w(s,a) = w^\top \nabla_\theta \log \pi_\theta(a|s)$</td></tr>
+      <tr><td><b>and (2)</b> $w$ minimises the squared error on the policy's data</td><td>$\min_w\; \E_{\pi_\theta}\big[\big(Q^{\pi_\theta}(S,A) - Q_w(S,A)\big)^2\big]$</td></tr>
+      <tr><td><b>then</b> the gradient with $Q_w$ plugged in is <b>exact</b></td><td>$\nabla_\theta J(\theta) = \E\big[\sum_t \gamma^t\, Q_w(S_t,A_t)\, \nabla_\theta \log \pi_\theta(A_t|S_t)\big]$</td></tr>
+    </table>
+  </div>
+  <div class="fragment" style="font-size:22px; margin-top:12px"><b>Proof in one line.</b> At the minimum of (2) the error is orthogonal to the features, and by (1) the features are the score:
+    $$0 = \E\big[(Q^{\pi_\theta} - Q_w)\, \nabla_w Q_w\big] = \E\big[(Q^{\pi_\theta} - Q_w)\, \nabla_\theta \log \pi_\theta\big] \;\Longrightarrow\; \E\big[Q^{\pi_\theta}\, \nabla_\theta \log \pi_\theta\big] = \E\big[Q_w\, \nabla_\theta \log \pi_\theta\big]$$</div>
+  <p class="fragment" style="margin-top:6px; font-size:20px">$w^\top \nabla_\theta \log \pi_\theta$ has mean zero over actions: the critic really approximates the <b>advantage</b>. Condition (2) is a regression on $Q^{\pi_\theta}$ (Monte Carlo), not TD. Restrictive for neural networks, but it explains where the bias comes from. And $w$ is the <b>natural gradient</b> (next week).</p>
+  <aside class="notes">From Georg's slides. Justifies function approximation in principle: an approximate critic need not bias the gradient, if it is linear in the score features and fitted by least squares. Natural actor-critic (Peters, Vijayakumar, Schaal 2005): with the Fisher matrix F = E[∇log π ∇log π^T], ∇J = F w, so the natural gradient F^{-1}∇J is w itself. Teaser for TRPO in Lecture 8/9.</aside>
+</section>
+
+<section class="slide" id="ac-loop">
+  <h2>Actor–critic from samples: the loop</h2>
+  <svg viewBox="0 0 1000 395" style="width:100%; height:auto; max-height:400px" aria-label="Actor-critic diagram">
+  <defs><marker id="lp2f5a24" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f5a24"/></marker><marker id="lp2b5b84" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2b5b84"/></marker><marker id="lp5b6157" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b6157"/></marker><marker id="lpb9bdb3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b9bdb3"/></marker></defs>
+  <g font-family="Times New Roman, Times, serif">
+  <rect x="20" y="170" width="140" height="110" rx="10" fill="#f4f5f1" stroke="#5b6157" stroke-width="2"/>
+  <text x="90" y="232" text-anchor="middle" font-size="25" fill="#5b6157">environment</text>
+  <path d="M162,205 L256,205" stroke="#5b6157" stroke-width="2" marker-end="url(#lp5b6157)"/><text x="209" y="196" text-anchor="middle" font-size="24" fill="#5b6157">s<tspan baseline-shift="sub" font-size="70%">t</tspan></text>
+  <path d="M258,250 L164,250" stroke="#5b6157" stroke-width="2" marker-end="url(#lp5b6157)"/><text x="209" y="274" text-anchor="middle" font-size="24" fill="#5b6157">a<tspan baseline-shift="sub" font-size="70%">t</tspan></text>
+  <path d="M90,282 L90,350 L620,350 L620,302" fill="none" stroke="#5b6157" stroke-width="2" marker-end="url(#lp5b6157)"/>
+  <text x="355" y="378" text-anchor="middle" font-size="24" fill="#5b6157">① store (s<tspan baseline-shift="sub" font-size="70%">t</tspan>, a<tspan baseline-shift="sub" font-size="70%">t</tspan>, r<tspan baseline-shift="sub" font-size="70%">t+1</tspan>, s<tspan baseline-shift="sub" font-size="70%">t+1</tspan>)</text>
+  <rect x="260" y="170" width="170" height="110" rx="14" fill="#eef3e8" stroke="#2f5a24" stroke-width="2.5"/>
+  <text x="345" y="215" text-anchor="middle" font-size="32" fill="#2f5a24">Actor</text><text x="345" y="254" text-anchor="middle" font-size="30" font-style="italic" fill="#2f5a24">π<tspan baseline-shift="sub" font-size="70%">θ</tspan></text>
+  <rect x="810" y="170" width="170" height="110" rx="14" fill="#eaf0f6" stroke="#2b5b84" stroke-width="2.5"/>
+  <text x="895" y="215" text-anchor="middle" font-size="32" fill="#2b5b84">Critic</text><text x="895" y="254" text-anchor="middle" font-size="30" font-style="italic" fill="#2b5b84">Q<tspan baseline-shift="sub" font-size="70%">w</tspan></text>
+  <text x="620" y="150" text-anchor="middle" font-size="26" fill="#33372f">Batch 𝒟</text>
+  <rect x="520" y="158" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="180" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="188" width="200" height="30" fill="#fbf1e4" stroke="#e3b98f" stroke-width="1.2"/>
+  <text x="620" y="210" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="218" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="240" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="248" width="200" height="30" fill="#fbf1e4" stroke="#e3b98f" stroke-width="1.2"/>
+  <text x="620" y="270" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="278" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="300" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <path d="M518,225 L434,225" stroke="#2f5a24" stroke-width="2.5" marker-end="url(#lp2f5a24)"/><text x="476" y="214" text-anchor="middle" font-size="24" fill="#2f5a24">s ∈ ℬ</text>
+  <path d="M722,225 L806,225" stroke="#2b5b84" stroke-width="2.5" marker-end="url(#lp2b5b84)"/><text x="764" y="214" text-anchor="middle" font-size="24" fill="#2b5b84">② ℬ</text>
+  <path d="M300,168 L300,40 L940,40 L940,166" fill="none" stroke="#2f5a24" stroke-width="2.5" marker-end="url(#lp2f5a24)"/>
+  <text x="640" y="30" text-anchor="middle" font-size="24" fill="#2f5a24">a ~ π<tspan baseline-shift="sub" font-size="70%">θ</tspan>(·|s),  a′ ~ π<tspan baseline-shift="sub" font-size="70%">θ</tspan>(·|s′)</text>
+  <path d="M860,168 L860,90 L385,90 L385,166" fill="none" stroke="#2b5b84" stroke-width="2.5" stroke-dasharray="9 6" marker-end="url(#lp2b5b84)"/>
+  <text x="700" y="80" text-anchor="middle" font-size="24" fill="#2b5b84">③ Q<tspan baseline-shift="sub" font-size="70%">w</tspan>(s, a)</text>
+  </g></svg>
+  <div class="cols" style="grid-template-columns: repeat(3, minmax(0,1fr)); gap: 20px; font-size:20px; line-height:1.3; margin-top:14px">
+    <div class="fragment"><b>① Collect.</b> In $s_t$, sample $a_t \sim \pi_\theta(\cdot|s_t)$, observe $r_{t+1}, s_{t+1}$, store the transition.</div>
+    <div class="fragment" style="color:var(--c-fut, #2b5b84)"><b>② Critic</b> (evaluation). A TD step on a minibatch $\mathcal{B} \subset \mathcal{D}$.</div>
+    <div class="fragment" style="color:#2f5a24"><b>③ Actor</b> (improvement). A gradient step on the same states, with $Q_w$ fixed.</div>
+  </div>
+  <aside class="notes">Adapted from the actor–critic part of the foundations talk (Vernade 2026, slides 27–32). No model: the batch of transitions plays the role of the model. On-policy (A2C): D is the batch just collected, then thrown away. With a replay buffer of older data (SAC, next week), the states no longer come from d^{π_θ}: an off-policy bias that is ignored in practice.</aside>
+</section>
+
+<section class="slide">
+  <h2>② Learning the critic from samples</h2>
+  <div style="font-size:23px; margin:-14px 0 -10px">$$\Delta w = \frac{1}{|\mathcal{B}|}\sum_{(s,a,r,s')\in\mathcal{B}} \big(\underbrace{r + \gamma\, Q_w(s',\cpol{a'})}_{\text{Bellman target, held fixed}} - Q_w(s,a)\big)\, \nabla_w Q_w(s,a), \qquad \cpol{a' \sim \pi_\theta(\cdot|s')}$$</div>
+  <svg viewBox="0 0 1000 395" style="width:100%; height:auto; max-height:330px" aria-label="Actor-critic diagram">
+  <defs><marker id="cr2f5a24" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f5a24"/></marker><marker id="cr2b5b84" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2b5b84"/></marker><marker id="cr5b6157" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b6157"/></marker><marker id="crb9bdb3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b9bdb3"/></marker></defs>
+  <g font-family="Times New Roman, Times, serif">
+  <rect x="20" y="170" width="140" height="110" rx="10" fill="#f4f5f1" stroke="#b9bdb3" stroke-width="2"/>
+  <text x="90" y="232" text-anchor="middle" font-size="25" fill="#b9bdb3">environment</text>
+  <path d="M162,205 L256,205" stroke="#b9bdb3" stroke-width="2" marker-end="url(#crb9bdb3)"/><text x="209" y="196" text-anchor="middle" font-size="24" fill="#b9bdb3">s<tspan baseline-shift="sub" font-size="70%">t</tspan></text>
+  <path d="M258,250 L164,250" stroke="#b9bdb3" stroke-width="2" marker-end="url(#crb9bdb3)"/><text x="209" y="274" text-anchor="middle" font-size="24" fill="#b9bdb3">a<tspan baseline-shift="sub" font-size="70%">t</tspan></text>
+  <path d="M90,282 L90,350 L620,350 L620,302" fill="none" stroke="#b9bdb3" stroke-width="2" marker-end="url(#crb9bdb3)"/>
+  <text x="355" y="378" text-anchor="middle" font-size="24" fill="#b9bdb3">store (s<tspan baseline-shift="sub" font-size="70%">t</tspan>, a<tspan baseline-shift="sub" font-size="70%">t</tspan>, r<tspan baseline-shift="sub" font-size="70%">t+1</tspan>, s<tspan baseline-shift="sub" font-size="70%">t+1</tspan>)</text>
+  <rect x="260" y="170" width="170" height="110" rx="14" fill="#eef3e8" stroke="#b9bdb3" stroke-width="2.5"/>
+  <text x="345" y="215" text-anchor="middle" font-size="32" fill="#5b6157">Actor</text><text x="345" y="254" text-anchor="middle" font-size="30" font-style="italic" fill="#5b6157">π<tspan baseline-shift="sub" font-size="70%">θ</tspan></text>
+  <rect x="810" y="170" width="170" height="110" rx="14" fill="#eaf0f6" stroke="#2b5b84" stroke-width="3"/>
+  <text x="895" y="215" text-anchor="middle" font-size="32" fill="#2b5b84">Critic</text><text x="895" y="254" text-anchor="middle" font-size="30" font-style="italic" fill="#2b5b84">Q<tspan baseline-shift="sub" font-size="70%">w</tspan></text>
+  <text x="620" y="150" text-anchor="middle" font-size="26" fill="#33372f">Batch 𝒟</text>
+  <rect x="520" y="158" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="180" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="188" width="200" height="30" fill="#fbf1e4" stroke="#e3b98f" stroke-width="1.2"/>
+  <text x="620" y="210" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="218" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="240" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="248" width="200" height="30" fill="#fbf1e4" stroke="#e3b98f" stroke-width="1.2"/>
+  <text x="620" y="270" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="278" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="300" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <path d="M722,225 L806,225" stroke="#2b5b84" stroke-width="2.5" marker-end="url(#cr2b5b84)"/><text x="764" y="214" text-anchor="middle" font-size="24" fill="#2b5b84">ℬ</text>
+  <path d="M300,168 L300,40 L940,40 L940,166" fill="none" stroke="#2f5a24" stroke-width="2.5" marker-end="url(#cr2f5a24)"/>
+  <text x="640" y="30" text-anchor="middle" font-size="24" fill="#2f5a24">a′ ~ π<tspan baseline-shift="sub" font-size="70%">θ</tspan>(·|s′)</text>
+  <text x="895" y="315" text-anchor="middle" font-size="26" fill="#2b5b84">w ← w + β Δw</text>
+  </g></svg>
+  <ul class="small" style="margin-top:0">
+    <li class="fragment">Policy <b>evaluation</b> of the current actor: $\cpol{a'}$ comes from $\pi_\theta$, no max (not Q-learning). A semi-gradient step on the squared TD error (Lecture 3).</li>
+    <li class="fragment">The target moves with $w$, and with $\theta$: in practice a <b>slow copy</b> of $Q_w$ in the target (target network, as in DQN).</li>
+  </ul>
+  <aside class="notes">Covers the messages of the old DQN-recap and TD-critic slides: same TD loss as DQN but with the actor's next action instead of the max; the same w appears in target and prediction (moving target, semi-gradient), fixed by a slowly updated copy. With a V critic: target r + γV_w(s′), no a′ needed, and δ_w is the advantage estimate.</aside>
+</section>
+
+<section class="slide">
+  <h2>③ Learning the actor from samples</h2>
+  <div style="font-size:23px; margin:-14px 0 -10px">$$\Delta\theta = \frac{1}{|\mathcal{B}|}\sum_{s\in\mathcal{B}} \cfut{Q_w(s,a)}\, \nabla_\theta \log \pi_\theta(a|s), \qquad a \sim \pi_\theta(\cdot|s)$$</div>
+  <svg viewBox="0 0 1000 395" style="width:100%; height:auto; max-height:330px" aria-label="Actor-critic diagram">
+  <defs><marker id="ac2f5a24" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f5a24"/></marker><marker id="ac2b5b84" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2b5b84"/></marker><marker id="ac5b6157" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b6157"/></marker><marker id="acb9bdb3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b9bdb3"/></marker></defs>
+  <g font-family="Times New Roman, Times, serif">
+  <rect x="20" y="170" width="140" height="110" rx="10" fill="#f4f5f1" stroke="#b9bdb3" stroke-width="2"/>
+  <text x="90" y="232" text-anchor="middle" font-size="25" fill="#b9bdb3">environment</text>
+  <path d="M162,205 L256,205" stroke="#b9bdb3" stroke-width="2" marker-end="url(#acb9bdb3)"/><text x="209" y="196" text-anchor="middle" font-size="24" fill="#b9bdb3">s<tspan baseline-shift="sub" font-size="70%">t</tspan></text>
+  <path d="M258,250 L164,250" stroke="#b9bdb3" stroke-width="2" marker-end="url(#acb9bdb3)"/><text x="209" y="274" text-anchor="middle" font-size="24" fill="#b9bdb3">a<tspan baseline-shift="sub" font-size="70%">t</tspan></text>
+  <path d="M90,282 L90,350 L620,350 L620,302" fill="none" stroke="#b9bdb3" stroke-width="2" marker-end="url(#acb9bdb3)"/>
+  <text x="355" y="378" text-anchor="middle" font-size="24" fill="#b9bdb3">store (s<tspan baseline-shift="sub" font-size="70%">t</tspan>, a<tspan baseline-shift="sub" font-size="70%">t</tspan>, r<tspan baseline-shift="sub" font-size="70%">t+1</tspan>, s<tspan baseline-shift="sub" font-size="70%">t+1</tspan>)</text>
+  <rect x="260" y="170" width="170" height="110" rx="14" fill="#eef3e8" stroke="#2f5a24" stroke-width="3"/>
+  <text x="345" y="215" text-anchor="middle" font-size="32" fill="#2f5a24">Actor</text><text x="345" y="254" text-anchor="middle" font-size="30" font-style="italic" fill="#2f5a24">π<tspan baseline-shift="sub" font-size="70%">θ</tspan></text>
+  <rect x="810" y="170" width="170" height="110" rx="14" fill="#eaf0f6" stroke="#b9bdb3" stroke-width="2.5"/>
+  <text x="895" y="215" text-anchor="middle" font-size="32" fill="#5b6157">Critic</text><text x="895" y="254" text-anchor="middle" font-size="30" font-style="italic" fill="#5b6157">Q<tspan baseline-shift="sub" font-size="70%">w</tspan></text>
+  <text x="620" y="150" text-anchor="middle" font-size="26" fill="#33372f">Batch 𝒟</text>
+  <rect x="520" y="158" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="180" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="188" width="200" height="30" fill="#fbf1e4" stroke="#e3b98f" stroke-width="1.2"/>
+  <text x="620" y="210" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="218" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="240" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="248" width="200" height="30" fill="#fbf1e4" stroke="#e3b98f" stroke-width="1.2"/>
+  <text x="620" y="270" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <rect x="520" y="278" width="200" height="30" fill="#ffffff" stroke="#d9dcd4" stroke-width="1.2"/>
+  <text x="620" y="300" text-anchor="middle" font-size="20" fill="#5b6157" font-style="italic">(s, a, r, s′)</text>
+  <path d="M518,225 L434,225" stroke="#2f5a24" stroke-width="2.5" marker-end="url(#ac2f5a24)"/><text x="476" y="214" text-anchor="middle" font-size="24" fill="#2f5a24">s ∈ ℬ</text>
+  <path d="M300,168 L300,40 L940,40 L940,166" fill="none" stroke="#2f5a24" stroke-width="2.5" marker-end="url(#ac2f5a24)"/>
+  <text x="640" y="30" text-anchor="middle" font-size="24" fill="#2f5a24">(s, a),  a ~ π<tspan baseline-shift="sub" font-size="70%">θ</tspan>(· | s)</text>
+  <path d="M860,168 L860,90 L385,90 L385,166" fill="none" stroke="#2b5b84" stroke-width="2.5" stroke-dasharray="9 6" marker-end="url(#ac2b5b84)"/>
+  <text x="700" y="80" text-anchor="middle" font-size="24" fill="#2b5b84">Q<tspan baseline-shift="sub" font-size="70%">w</tspan>(s, a)</text>
+  <text x="345" y="315" text-anchor="middle" font-size="26" fill="#2f5a24">θ ← θ + α Δθ</text>
+  </g></svg>
+  <ul class="small" style="margin-top:0">
+    <li class="fragment">The PG theorem with $\cfut{Q_w}$ for $Q^{\pi_\theta}$ and the batch states for $d^{\pi_\theta}$: an <b>approximate</b>, biased gradient. With a baseline: $Q_w - V_w$, or $\delta_w$.</li>
+    <li class="fragment">No argmax: the actor samples $a$ directly, so <b>continuous actions</b> are fine (e.g. a Gaussian policy).</li>
+  </ul>
+  <aside class="notes">Layout from the foundations talk (Vernade 2026, slide 31). The actor sends fresh (s, a) pairs to the critic, a ~ π_θ(·|s), not the stored actions; the critic answers with Q_w(s, a), held fixed during the actor step. The actor never sees rewards directly, only through the critic. Removing the argmax is what value-based methods could not do with continuous actions.</aside>
+</section>
+
+<section class="slide" id="big-picture">
+  <h2><span class="kicker">Recap</span>RL so far: approximate policy iteration</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,0.8fr) minmax(0,1.6fr); gap: 28px; align-items: center">
+    <svg viewBox="-4 0 340 250" style="width:100%; height:auto" aria-label="Policy iteration loop">
+      <defs><marker id="arrbp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b6157"/></marker></defs>
+      <rect x="85" y="10" width="150" height="58" rx="10" fill="#eaf0f6" stroke="#2b5b84" stroke-width="2"/>
+      <text x="160" y="35" text-anchor="middle" font-size="17" font-weight="700" fill="#2b5b84">Evaluation</text>
+      <text x="160" y="56" text-anchor="middle" font-size="15" fill="#2b5b84">π → Q, V</text>
+      <rect x="85" y="182" width="150" height="58" rx="10" fill="#eef3e8" stroke="#2f5a24" stroke-width="2"/>
+      <text x="160" y="207" text-anchor="middle" font-size="17" font-weight="700" fill="#2f5a24">Improvement</text>
+      <text x="160" y="228" text-anchor="middle" font-size="15" fill="#2f5a24">Q, V → better π</text>
+      <path d="M235,45 C305,70 305,180 238,205" fill="none" stroke="#5b6157" stroke-width="2" marker-end="url(#arrbp)"/>
+      <path d="M85,205 C15,180 15,70 82,45" fill="none" stroke="#5b6157" stroke-width="2" marker-end="url(#arrbp)"/>
+      <rect x="245" y="113" width="84" height="24" rx="5" fill="#fff" stroke="#c9ccc4" stroke-width="1"/>
+      <text x="287" y="130" text-anchor="middle" font-size="14" fill="#5b6157">estimates</text>
+      <rect x="4" y="113" width="58" height="24" rx="5" fill="#fff" stroke="#c9ccc4" stroke-width="1"/>
+      <text x="33" y="130" text-anchor="middle" font-size="14" fill="#5b6157">new π</text>
+    </svg>
+    <table class="bp-table">
+      <tr><th></th><th>Policy evaluation</th><th>Policy improvement</th></tr>
+      <tr><td>Policy iteration</td><td>solve the Bellman equation exactly</td><td>greedy w.r.t. $Q^\pi$</td></tr>
+      <tr class="fragment"><td>SARSA, Q-learning, DQN</td><td>TD targets, $Q_w$</td><td>$\varepsilon$-greedy / argmax of $Q_w$</td></tr>
+      <tr class="fragment"><td>REINFORCE</td><td>none: one sample $G_t$</td><td>a gradient step on $\pi_\theta$</td></tr>
+      <tr class="fragment"><td>Actor–critic</td><td>critic $V_w$ or $Q_w$, by TD</td><td>a gradient step with $\delta_w$ or $Q_w$</td></tr>
+    </table>
+  </div>
+  <div class="box theorem fragment" style="margin-top:10px; font-size:20px"><span class="box-title">All the ingredients are there. To make it work: reduce the variance at both steps</span>
+    <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 24px">
+      <div><b>Evaluation</b>: TD instead of Monte Carlo, target networks, replay buffers.</div>
+      <div><b>Improvement</b>: baselines and the advantage; controlled steps (next week).</div>
+    </div>
+  </div>
+  <aside class="notes">Step back. Everything since the start of the course is (approximate) policy iteration: alternate evaluating the current policy and improving it. Value-based methods improve by acting greedily; policy-gradient methods improve by a small gradient step. Actor–critic makes the split explicit: the critic evaluates, the actor improves. From now on the course is "fine-tuning": the remaining tricks all reduce variance or control the step, at evaluation or at improvement.</aside>
+</section>
+
+<section class="slide section">
+  <div class="num">Part 4</div>
+  <h2>Controlling the improvement step: regularised RL</h2>
+  <p>Keep the policy stochastic while it improves.</p>
+</section>
+
+<section class="slide" id="entropy-reg">
+  <h2>Entropy regularisation</h2>
+  <p class="small" style="margin-bottom:0">Plain gradient ascent on $J$ drives $\pi_\theta$ towards a <b>deterministic</b> policy, often too early, and exploration stops (remember the maze runs stuck at the small exit). Idea: reward randomness itself.</p>
+  <div class="box theorem" style="margin-top:8px; font-size:24px"><span class="box-title">The entropy-regularised objective</span>
+    $$J_\alpha(\theta) = \E_{\tau \sim p_\theta}\Big[\sum_t \gamma^t \Big(R_{t+1} + \alpha\, \mathcal{H}\big(\pi_\theta(\cdot|S_t)\big)\Big)\Big], \qquad \mathcal{H}\big(\pi(\cdot|s)\big) = -\sum_a \pi(a|s) \log \pi(a|s)$$
+    <span style="font-size:19px">$\alpha \ge 0$ is the <b>temperature</b>: $\alpha = 0$ gives back $J$, large $\alpha$ pushes towards the uniform policy. For continuous actions: $\mathcal{H} = -\E_{a\sim\pi}[\log \pi(a|s)]$.</span>
+  </div>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px; margin-top:4px">
+    <div class="fragment" style="font-size:19px">
+      <b>In the occupancy view</b>
+      $$J_\alpha(\pi) = \frac{1}{1-\gamma}\Big(\underbrace{\langle d^\pi, r\rangle}_{\text{linear in } d^\pi} + \alpha\, \E_{s \sim d^\pi}\big[\mathcal{H}(\pi(\cdot|s))\big]\Big)$$
+      A linear objective plus a regulariser that is concave in the state-action occupancy. <button class="goto-btn" onclick="event.stopPropagation(); RLDeck.go(RLDeck.slides.indexOf(document.getElementById('app-occupancy')))">Occupancy measures →</button>
+    </div>
+    <ul class="fragment" style="margin-top:0; font-size:19px">
+      <li>Same actor–critic machinery: a <b>soft</b> reward $r - \alpha \log \pi(a|s)$ in the critic's target; the actor maximises $Q_w(s,a) - \alpha \log \pi_\theta(a|s)$.</li>
+      <li>Next week: the soft Bellman equation and <b>soft actor–critic</b> (SAC), which also tunes $\alpha$ automatically (the cheetah).</li>
+    </ul>
+  </div>
+  <aside class="notes">One-slide intro; the full treatment (soft Bellman, softmax policies, SAC) is in Lecture 8. The occupancy form follows from J(π) = ⟨d^π, r⟩/(1 − γ) (Appendix B): the entropy term is a reward that depends on the policy. In the cheetah code: critic target r + γ(min Q_target(s′, a′) − α log π(a′|s′)), actor loss E[α log π(a|s) − min Q(s, a)], α tuned so that the entropy stays near −6 (= −action dimension).</aside>
+</section>
+
+<section class="slide">
+  <h2>Summary</h2>
+  <ul class="small">
+    <li><b>PG theorem</b>: $\nabla J = \E\big[\sum_t \gamma^t Q^{\pi_\theta}(S_t,A_t)\, \nabla\log\pi_\theta(A_t|S_t)\big]$. In REINFORCE, $G_t$ is a one-sample Monte Carlo estimate of $Q$.</li>
+    <li class="fragment"><b>Actor–critic</b>: learn $Q_w \approx Q^{\pi_\theta}$ separately (policy evaluation, by MC or TD) and plug it in, with $Q_w$ fixed for the actor step. Less variance, but bias when $Q_w \neq Q^{\pi_\theta}$.</li>
+    <li class="fragment"><b>Baseline</b>: any $b(S_t)$ keeps the gradient unbiased. The best prediction of the return is $V^{\pi_\theta}$, and $Q - V$ is the <b>advantage</b>.</li>
+    <li class="fragment"><b>TD error</b>: $\E[\delta^{\pi_\theta} \mid S, A] = A^{\pi_\theta}(S,A)$. One critic $V_w$ gives both the estimate of $Q$ and the baseline.</li>
+    <li class="fragment"><b>Function approximation</b>: compatible critics keep the gradient exact; in general, the TD critic chases a moving target (slow target copies, as in DQN).</li>
+    <li class="fragment"><b>Entropy regularisation</b>: maximise $J_\alpha = J + \alpha\,$(discounted entropy) to keep the policy stochastic while it improves.</li>
+  </ul>
+  <div class="box discuss fragment small"><span class="box-title">Next week</span>
+    Step sizes and trust regions: TRPO, PPO. Continuous actions and off-policy data: DDPG/TD3. Regularised RL, soft Bellman equations, and Soft Actor-Critic.</div>
+</section>
+
+<section class="slide">
+  <h2>References</h2>
+  <ul class="small" style="font-size:18px">
+    <li>R. Sutton, A. Barto. <i>Reinforcement Learning: An Introduction</i>, 2nd ed., 2018. Sections 13.4–13.7.</li>
+    <li>R. Sutton, D. McAllester, S. Singh, Y. Mansour. Policy gradient methods for reinforcement learning with function approximation. NeurIPS 2000.</li>
+    <li>A. Agarwal, N. Jiang, S. Kakade, W. Sun. <i>Reinforcement Learning: Theory and Algorithms</i>. Chapters on policy gradient.</li>
+    <li>A. Agarwal, S. Kakade, J. Lee, G. Mahajan. On the theory of policy gradient methods. JMLR 2021.</li>
+    <li>J. Mei, C. Xiao, Cs. Szepesvári, D. Schuurmans. On the global convergence rates of softmax policy gradient methods. ICML 2020.</li>
+    <li>G. Neu. Tutorial on reinforcement learning (slides, 2018), part on direct policy optimisation.</li>
+    <li>C. Nota, P. Thomas. Is the policy gradient a gradient? AAMAS 2020.</li>
+    <li>V. Konda, J. Tsitsiklis. Actor-critic algorithms. NeurIPS 2000.</li>
+    <li>J. Schulman, P. Moritz, S. Levine, M. Jordan, P. Abbeel. High-dimensional continuous control using generalized advantage estimation. ICLR 2016.</li>
+    <li>G. Neu, A. Jonsson, V. Gómez. A unified view of entropy-regularized Markov decision processes. 2017.</li>
+    <li>T. Haarnoja, H. Tang, P. Abbeel, S. Levine. Reinforcement learning with deep energy-based policies. ICML 2017.</li>
+    <li>G. Martius. RL lectures on policy gradient and actor–critic, Universität Tübingen, 2026.</li>
+  </ul>
+</section>
+
+<section class="slide section">
+  <div class="num">Appendix A</div>
+  <h2>Baselines</h2>
+  <p>The exercise session, in four slides.</p>
+</section>
+
+<section class="slide" id="app-baselines">
+  <h2>Baselines (1/2): compare with a reference return</h2>
+  <p class="small"><span class="bfix-t">Pick a number $\cfut{b}$, <b>given and fixed</b> before we see the trajectory. It must not depend on the actions of $\tau$.</span><span class="bst-t">Now let the baseline <b>depend on the state</b>: $\crew{b(S_t)}$. It must still not depend on $A_t$, nor on what comes after.</span></p>
+  <div class="cols" style="grid-template-columns: 1fr 1fr; gap: 28px; margin-bottom:6px">
+    <div>
+      <div class="colhead">Full return</div>
+      <div style="font-size:22px">$$\begin{aligned}&\E\Big[\sum_t \htmlClass{bfix}{\cfut{b}}\htmlClass{bst}{\crew{b(S_t)}}\, \nabla_\theta \log \pi_\theta(A_t|S_t) \Big] \\
+      &\quad= \sum_t \E\Big[\htmlClass{bfix}{\cfut{b}}\htmlClass{bst}{\crew{b(S_t)}}\, \underbrace{\E\big[\nabla_\theta \log \pi_\theta(A_t|S_t) \,\big|\, S_t\big]}_{=\,0}\Big] = 0\end{aligned}$$</div>
+    </div>
+    <div>
+      <div class="colhead">Reward-to-go</div>
+      <div style="font-size:22px">$$\begin{aligned}&\E\Big[\sum_t \gamma^t \htmlClass{bfix}{\cfut{b}}\htmlClass{bst}{\crew{b(S_t)}}\, \nabla_\theta \log \pi_\theta(A_t|S_t) \Big] \\
+      &\quad= \sum_t \gamma^t\, \E\Big[\htmlClass{bfix}{\cfut{b}}\htmlClass{bst}{\crew{b(S_t)}}\, \underbrace{\E\big[\nabla_\theta \log \pi_\theta(A_t|S_t) \,\big|\, S_t\big]}_{=\,0}\Big] = 0\end{aligned}$$</div>
+    </div>
+  </div>
+  <div class="box theorem fragment" style="padding-bottom:8px"><span class="box-title">Two unbiased estimators</span>
+    <div class="cols" style="grid-template-columns: 1fr 1fr; gap: 28px; font-size:22px">
+      <div>$$\hat g_b = \sum_t \big(R(\tau) - \htmlClass{bfix}{\cfut{b}}\htmlClass{bst}{\crew{b(S_t)}}\big)\, \nabla_\theta \log \pi_\theta(A_t|S_t)$$</div>
+      <div>$$\hat g_b = \sum_t \gamma^t \big(G_t - \htmlClass{bfix}{\cfut{b}}\htmlClass{bst}{\crew{b(S_t)}}\big)\, \nabla_\theta \log \pi_\theta(A_t|S_t)$$</div>
+    </div>
+    For both: $\;\E\big[\hat g_b\big] = \nabla_\theta J(\theta)$, <b>unbiased</b>.
+  </div>
+  <p class="small fragment" data-frag-note="1"><span class="bfix-t">$b$ is our <b>reference</b>: what return do we usually get? Trajectories that do better than $b$ push their actions up, the others push them down.</span><span class="bst-t">Every equation on this slide stays true: given $S_t$, $\crew{b(S_t)}$ is a fixed number, and the score still has mean zero. A different reference <b>for each state</b>.</span></p>
+  <div class="fragment b-switch"></div>
+  <aside class="notes">Left: full return (exercise session), right: reward-to-go (Lecture 6). The zero-mean argument works term by term, so it is the same in both columns. Next click: all the b's turn orange and become b(S_t). Nothing else changes: given S_t, b(S_t) is a stake, the score is a fair coin (Lecture 6 tower-rule slides). The state dependence is free in bias; what is not free is finding a good b(s) (next: V^π, then learning it).</aside>
+</section>
+
+<section class="slide">
+  <h2>Baselines (2/2): every $b$ is unbiased, not every $b$ helps</h2>
+  <div class="cols c-60-40">
+    <div>
+      <table class="bl-table">
+        <tr><th>Baseline</th><th>Comment</th></tr>
+        <tr class="bl-group"><td colspan="2">Constant $b$, with the full return $R(\tau)$</td></tr>
+        <tr><td>$b = 0$</td><td>plain REINFORCE</td></tr>
+        <tr class="fragment"><td>$b = 3$</td><td>arbitrary: unbiased, but can make the variance <b>worse</b></td></tr>
+        <tr class="fragment"><td>$b = $ running average</td><td>of the $R(\tau)$ seen so far: needs no model</td></tr>
+        <tr class="fragment"><td>$b = J(\theta)$</td><td>$= \E[R(\tau)]$: what the running average tracks. Exact <b>oracle</b>, for comparison only</td></tr>
+        <tr class="fragment bl-group"><td colspan="2">State-dependent $\crew{b(S_t)}$, with reward-to-go $G_t$</td></tr>
+        <tr class="fragment"><td>running average <b>per state</b></td><td>of the $G_t$ seen <b>from</b> $s$: needs no model</td></tr>
+        <tr class="fragment"><td>$\crew{b(s)} = V^{\pi_\theta}(s)$</td><td>$= \E[G_t \mid S_t = s]$, oracle per state. $G_t - V^{\pi_\theta}(S_t)$ estimates the <b>advantage</b></td></tr>
+      </table>
+    </div>
+    <div>
+      <div class="box theorem fragment small"><span class="box-title">Intuition</span>
+        Without a baseline, every action is pushed up (all returns are $\ge 0$). With a good reference, actions that did worse than usual are pushed <b>down</b>: the sign carries information.
+      </div>
+      <div class="box practice fragment small"><span class="box-title">In the demos</span>
+        Running average: $b \leftarrow b + 0.3\,(R(\tau) - b)$ after each trajectory.
+        <div class="fragment" style="margin-top:6px">Per state, for every visited $S_t$: $\crew{b(S_t)} \leftarrow \crew{b(S_t)} + \alpha\,(G_t - \crew{b(S_t)})$,<br>i.e. Monte-Carlo estimation of $V^{\pi_\theta}$.</div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">Variance intuition (one step): it is driven by E[(R − b)² ‖∇log π‖²], so b should be close to the returns we typically see. A constant far from the returns (b = 3; returns are in [0, 2.95]) inflates every term. The variance-minimising constant is in the appendix. J(θ) = V(s_1) is just the value of the start state: the right reference for R(τ), which is a return from s_1. For G_t, which starts at S_t, the right reference is V(S_t): J(θ) would compare a return from s_7 with the average return from s_1. The per-state running average is Monte-Carlo policy evaluation: it learns V^π, the bridge to the learned baseline V_w in Part 3.</aside>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Maze</span>One θ, four baselines</h2>
+  <div class="pg-lab" data-mode="cloud" data-theta="1,0" data-alpha="1" data-size="430" data-kinds="none,arb,const,value" data-kind="value"></div>
+  <aside class="notes">Click "compare estimators": bars show E‖ĝ − ∇J‖² over 2000 trajectories at θ = (1, 0): no baseline ≈ 6.3, b = 3 (arbitrary) ≈ 19.9, b = J(θ) ≈ 2.4, b(s) = V^π(s) with reward-to-go ≈ 1.2, against ‖∇J‖² ≈ 0.66. V^π(s) halves the error of the best constant. An arbitrary baseline is still unbiased but can triple the variance. Then "sample 20" with each: all clouds have the same centre. The running average is not shown here: at a fixed θ it is just an estimate of J(θ).</aside>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Maze</span>REINFORCE with a baseline, in action</h2>
+  <div class="pg-lab" data-mode="live" data-kinds="none,avg,const" data-kind="avg" data-theta="0.5,-0.5" data-alpha="0.5" data-steps="150" data-seed="13" data-size="370" data-maze-size="210"></div>
+  <aside class="notes">Same seed (13) and α as before. "play" with the running average: the run now reaches the big exit. Switch to "no baseline": stuck at the small exit again, as before. Oracle b = J(θ): reaches the big exit too. One seed is an anecdote; the next slide runs many.</aside>
+
+  <div class="goto-row"><button class="goto-btn" onclick="event.stopPropagation(); RLDeck.go(RLDeck.slides.indexOf(document.getElementById('pg-baseline')))">← Back to the baseline</button></div>
+</section>
+
+<section class="slide section" id="app-occupancy">
+  <div class="num">Appendix B</div>
+  <h2>The state-action view</h2>
+  <p>Optional: the PG theorem with the occupancy measure $d^\pi$.</p>
+  <div class="goto-row"><button class="goto-btn" onclick="event.stopPropagation(); RLDeck.go(RLDeck.slides.indexOf(document.getElementById('entropy-reg')))">← Back to entropy regularisation</button></div>
+</section>
+
+<section class="slide">
+  <h2>Unpacking $J(\pi)$</h2>
+  <p>Write $r(s,a) = \E[R_{t+1} \mid S_t = s, A_t = a]$ and swap the sums:</p>
+  <div class="eq-big">
+  $$\begin{aligned}
+  J(\pi) &= \sum_{t=0}^\infty \gamma^t\, \E_\pi\big[r(S_t, A_t)\big]
+  \htmlClass{fragment}{{}= \sum_{t=0}^\infty \gamma^t \sum_{s,a} \P_\pi(S_t = s, A_t = a)\, r(s,a)} \\
+  &\htmlClass{fragment}{{}= \sum_{s,a} \Big[\sum_{t=0}^\infty \gamma^t\, \P_\pi(S_t = s, A_t = a)\Big] r(s,a)}
+  \htmlClass{fragment}{{}= \frac{1}{1-\gamma} \sum_{s,a} \cpol{d^\pi(s,a)}\, r(s,a)}
+  \end{aligned}$$</div>
+  <div class="box definition fragment"><span class="box-title">Discounted occupancy measure</span>
+    $$d^\pi(s,a) \;=\; (1-\gamma) \sum_{t=0}^\infty \gamma^t\, \P_\pi(S_t = s, A_t = a \mid S_0 \sim \rho), \qquad J(\pi) = \frac{1}{1-\gamma}\,\big\langle d^\pi, r \big\rangle$$
+  </div>
+  <aside class="notes">KaTeX \class fragments may not animate; if so, the whole derivation shows at once, which is fine. Insist: the reward r is fixed; everything that depends on π is now in d^π.</aside>
+</section>
+
+<section class="slide">
+  <h2>What is $d^\pi$?</h2>
+  <div class="cols">
+    <div>
+      <ul>
+        <li>A <b>probability distribution</b> on $\S \times \A$: $\;\sum_{s,a} d^\pi(s,a) = (1-\gamma)\sum_t \gamma^t = 1$.</li>
+        <li class="fragment">It factorises: $\;d^\pi(s,a) = d^\pi(s)\, \pi(a|s)$, with $d^\pi(s) = \sum_a d^\pi(s,a)$.</li>
+        <li class="fragment"><b>Discounted fraction of time</b> spent in $(s,a)$. Early visits count more.</li>
+        <li class="fragment"><b>How to sample from it:</b> draw $T \sim \text{Geometric}(1-\gamma)$, i.e. $\P(T = t) = (1-\gamma)\gamma^t$, run $\pi$ for $T$ steps, output $(S_T, A_T)$.</li>
+      </ul>
+    </div>
+    <div>
+      <div class="box theorem fragment"><span class="box-title">RL in one line</span>
+        $$\max_\pi \; \frac{1}{1-\gamma}\,\big\langle \cpol{d^\pi}, \crew{r} \big\rangle$$
+        Choose <b>where to spend your time</b>, knowing $r$ is fixed.
+      </div>
+      <p class="small fragment">In the maze the exits are <b>absorbing</b> ($P(G|G,a) = 1$, reward $0$). After exiting, the remaining discounted mass sits at the exit.</p>
+    </div>
+  </div>
+  <aside class="notes">The geometric-time interpretation is useful later: an unbiased sample of d^π costs one (truncated) trajectory.</aside>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Maze</span>The occupancy measure of a few policies</h2>
+  <div class="occupancy" data-policy="uniform" data-gamma="0.9" data-size="390"></div>
+  <aside class="notes">Uniform: most mass near the start and the small exit is reached often (d(small) ≈ 0.43). "→ big exit": mass flows along the route. Play with γ: small γ concentrates d on the start state. Then "+100 trajectories": the estimated d̂ approaches d. This is the bridge: anything written as an expectation under d^π can be estimated from trajectories.</aside>
+</section>
+
+<section class="slide">
+  <h2>Policies and occupancy measures are the same thing</h2>
+  <div class="box theorem"><span class="box-title">Theorem (flow constraints)</span>
+    A vector $d \ge 0$ on $\S\times\A$ is the occupancy measure of some policy <b>if and only if</b>, for every $s'$,
+    $$\sum_{a} d(s',a) \;=\; (1-\gamma)\,\rho(s') \;+\; \gamma \sum_{s,a} \crew{P(s'|s,a)}\, d(s,a).$$
+    The policy is then recovered as $\;\pi_d(a|s) = d(s,a) \,/\, \sum_b d(s,b)$.
+  </div>
+  <div class="cols">
+    <div class="fragment">
+      <p><b>Consequence:</b> RL is a <b>linear program</b>
+      $$\max_{d \ge 0} \; \langle d, r \rangle \quad \text{s.t. flow constraints}$$</p>
+    </div>
+    <div class="fragment">
+      <ul class="small">
+        <li>"Mass in = mass out": the discounted flow out of $s'$ equals what starts there plus what flows in.</li>
+        <li>The objective is <b>linear in $d$</b>, but <b>not</b> in $\pi$ or $\theta$.</li>
+        <li>Its dual has one variable per state… they are the values $V(s)$ (Part 6, regularised RL).</li>
+      </ul>
+    </div>
+  </div>
+  <aside class="notes">Proof sketch in the appendix. Do not dwell on the LP today: it is the backbone of next week's regularised view (entropy regulariser on d → soft Bellman equations, TRPO/REPS as mirror descent, Neu et al. 2017).</aside>
+</section>
+
+<section class="slide">
+  <h2>The gradient in the state-action view</h2>
+  <div class="eq-big">$$J(\theta) = \frac{1}{1-\gamma}\sum_{s,a} \cpol{d^{\pi_\theta}(s)}\;\cpol{\pi_\theta(a|s)}\; r(s,a)$$</div>
+  <p>$\theta$ acts on the return in <b>two</b> ways:</p>
+  <ul>
+    <li class="fragment"><b>Directly</b>: which actions we choose in each state, $\pi_\theta(a|s)$. We know this function, we can differentiate it.</li>
+    <li class="fragment"><b>Indirectly</b>: which states we visit, $d^{\pi_\theta}(s)$. This goes through the dynamics $\crew{P}$, which we <b>don't know</b>.</li>
+  </ul>
+  <div class="box discuss fragment"><span class="box-title">Discuss with your neighbour</span>
+    Naively, $\nabla_\theta J$ requires $\nabla_\theta d^{\pi_\theta}$, which goes through $\crew{P}$. Last week, with whole trajectories, $\crew{P}$ cancelled. What should that become in this view?</div>
+  <aside class="notes">Answer: the PG theorem. d^π stays as a weight and is never differentiated; the immediate reward is replaced by Q^π.</aside>
+</section>
+
+<section class="slide">
+  <h2>The policy gradient theorem, state-action form</h2>
+  <div class="box theorem"><span class="box-title">Theorem (Sutton, McAllester, Singh, Mansour, 2000)</span>
+    For any differentiable policy $\pi_\theta$,
+    $$\begin{aligned}\nabla_\theta J(\theta) &= \frac{1}{1-\gamma}\; \E_{(s,a) \sim \cpol{d^{\pi_\theta}}}\Big[\, Q^{\pi_\theta}(s,a)\; \nabla_\theta \log \pi_\theta(a|s) \Big] \\
+    &= \E_{\tau\sim p_\theta}\Big[\sum_{t\ge 0} \gamma^t\, Q^{\pi_\theta}(S_t,A_t)\, \nabla_\theta \log \pi_\theta(A_t|S_t)\Big]\end{aligned}$$
+  </div>
+  <div class="cols">
+    <div class="fragment">
+      <h3>Compare with the naive chain rule</h3>
+      <p class="small">$\nabla J = \frac{1}{1-\gamma}\sum_{s,a} \nabla\big[d^{\pi_\theta}(s)\pi_\theta(a|s)\big]\, r(s,a)$: as if we could <b>freeze $d^{\pi_\theta}$</b> and differentiate only $\pi_\theta$, at the price of replacing the immediate reward $r$ by the <b>long-term value $Q^{\pi_\theta}$</b>.</p>
+    </div>
+    <div class="box theorem fragment"><span class="box-title">Take-home</span>
+      The gradient is an <b>expectation under the policy's own data</b>. So it can be <b>estimated from sampled trajectories</b>, without knowing $\crew{P}$.
+    </div>
+  </div>
+  <aside class="notes">Q accounts for all the downstream effects of changing the action in s: that is exactly what ∇d would have captured. Proofs (five lines in matrix form, and the unrolled version) are in the appendix.</aside>
+</section>
+
+<section class="slide">
+  <h2>The tabular case: advantages weighted by $d^\pi(s)$</h2>
+  <p>For the tabular softmax, the score is $\mathbb{1}\{b=a\} - \pi_\theta(b|s)$, and the theorem gives</p>
+  <div class="eq-big">$$\frac{\partial J}{\partial \theta_{s,a}} \;=\; \frac{1}{1-\gamma}\; \cpol{d^{\pi_\theta}(s)}\; \pi_\theta(a|s)\; \big(Q^{\pi_\theta}(s,a) - V^{\pi_\theta}(s)\big)$$</div>
+  <ul>
+    <li class="fragment">$Q - V =: A^{\pi}(s,a)$, the <b>advantage</b>: increase actions that are better than average.</li>
+    <li class="fragment">Weighted by $d^{\pi_\theta}(s)$: states we <b>rarely visit get tiny updates</b>. This explains the plateau: the uniform policy almost never reaches the states on the big-exit route.</li>
+    <li class="fragment">With the exact gradient, this converges to the optimal policy (Agarwal et al., 2021), but it can be <b>very slow</b> (Mei et al., 2020).</li>
+  </ul>
+  <aside class="notes">The next demo uses exactly this formula (with η = d/(1−γ)). The plateau is a property of the exact gradient, before any noise.</aside>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Maze</span>Gradient ascent, with an oracle for $\nabla_\theta J$</h2>
+  <p class="small" style="margin-bottom:10px">Tabular softmax $\pi_\theta(a|s) \propto e^{\theta_{s,a}}$, start from $\theta_0 = 0$ (uniform policy), $\gamma = 0.9$, exact gradient.</p>
+  <div class="pg-ascent" data-alpha="1" data-gamma="0.9" data-size="350" data-chart-width="600" data-chart-height="260"></div>
+  <aside class="notes">Press ×10 a few times. A long plateau near the small-exit value, then a jump to the big exit around k ≈ 30–50. Toggle "show V^π". Ask: why is it so slow at the start? Because d(s) is tiny for states on the big route: the gradient in a state is proportional to how often we visit it (formula on the previous slide). Try α = 10: much faster. Gradient ascent works, so the question is only how to get the gradient.</aside>
+</section>
+
+<section class="slide section">
+  <div class="num">Appendix C</div>
+  <h2>Proofs</h2>
+  <p>Self-study.</p>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Self-study</span>PG theorem: five lines in matrix form</h2>
+  <p class="small">Lecture 2: $\Vpi = r^\pi + \gamma P^\pi \Vpi$ with $r^\pi(s) = \sum_a \pi(a|s) r(s,a)$, $P^\pi(s,s') = \sum_a \pi(a|s) P(s'|s,a)$. Fix a coordinate $\theta_i$, write $\partial = \partial/\partial\theta_i$.</p>
+  <div style="font-size:24px">
+  $$\begin{aligned}
+  \partial V &= \partial r^\pi + \gamma\,(\partial P^\pi)\, V + \gamma P^\pi\, \partial V
+\\
+  \htmlClass{fragment}{\partial V} &\htmlClass{fragment}{{}= (I - \gamma P^\pi)^{-1}\, q_\theta, \qquad q_\theta(s) := \sum_a \partial\pi_\theta(a|s)\Big(r(s,a) + \gamma \sum_{s'} P(s'|s,a)V(s')\Big) = \sum_a \partial\pi_\theta(a|s)\, Q(s,a)}\\
+  \htmlClass{fragment}{\partial J} &\htmlClass{fragment}{{}= \rho^\top \partial V = \rho^\top (I - \gamma P^\pi)^{-1} q_\theta}
+  \htmlClass{fragment}{{}= \frac{1}{1-\gamma}\sum_s d^\pi(s) \sum_a \partial\pi_\theta(a|s)\, Q(s,a)} \\
+  &\htmlClass{fragment}{{}= \frac{1}{1-\gamma}\sum_{s,a} d^\pi(s)\,\pi_\theta(a|s)\; Q(s,a)\; \partial \log \pi_\theta(a|s).}
+  \end{aligned}$$</div>
+  <p class="small fragment">Key identity: $\rho^\top (I - \gamma P^\pi)^{-1} = \sum_t \gamma^t \rho^\top (P^\pi)^t = \frac{1}{1-\gamma}\,(d^\pi)^\top$. The occupancy measure appears <b>as a weight</b>, never differentiated.</p>
+  <aside class="notes">Cleanest proof: it reuses the matrix form from Lecture 2. The unrolled proof and the equivalence with the trajectory form follow.</aside>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Self-study</span>PG theorem: the unrolled proof (1/2)</h2>
+  <p class="small">Finite MDP, bounded rewards, $\pi_\theta$ differentiable. Start from $\Vpi(s) = \sum_a \pi_\theta(a|s)\, \Qpi(s,a)$ and $\Qpi(s,a) = r(s,a) + \gamma \sum_{s'} P(s'|s,a)\Vpi(s')$:</p>
+  <div style="font-size:23px">
+  $$\begin{aligned}
+  \nabla \Vpi(s) &= \sum_a \nabla\pi_\theta(a|s)\, \Qpi(s,a) + \sum_a \pi_\theta(a|s)\, \nabla \Qpi(s,a) \\
+  &= \underbrace{\sum_a \nabla\pi_\theta(a|s)\, \Qpi(s,a)}_{=:\, \psi(s)} + \gamma \sum_{s'} P^\pi(s,s')\, \nabla \Vpi(s') \qquad (r \text{ does not depend on } \theta)\\
+  &= \psi(s) + \gamma \sum_{s'} P^\pi(s,s') \Big[\psi(s') + \gamma \sum_{s''} P^\pi(s',s'')\, \nabla \Vpi(s'')\Big] \\
+  &= \dots = \sum_{t=0}^{\infty} \gamma^t \sum_{x} \P_\pi(S_t = x \mid S_0 = s)\; \psi(x).
+  \end{aligned}$$</div>
+  <p class="small">The remainder after $k$ unrollings is $\gamma^k (P^\pi)^k \nabla \Vpi$, bounded by $\gamma^k \max_s \|\nabla\Vpi(s)\| \to 0$.</p>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Self-study</span>PG theorem: the unrolled proof (2/2)</h2>
+  <p class="small">Average over $S_0 \sim \rho$ and recognise the occupancy measure:</p>
+  <div style="font-size:23px">
+  $$\begin{aligned}
+  \nabla J(\theta) &= \sum_x \underbrace{\sum_{t} \gamma^t \P_\pi(S_t = x)}_{=\, d^\pi(x)/(1-\gamma)}\; \sum_a \nabla\pi_\theta(a|x)\, \Qpi(x,a)
+  = \frac{1}{1-\gamma}\sum_{x,a} d^\pi(x)\, \pi_\theta(a|x)\, \Qpi(x,a)\, \nabla\log\pi_\theta(a|x).
+  \end{aligned}$$</div>
+  <div class="box definition small"><span class="box-title">Equivalence with the trajectory forms</span>
+    Expanding $d^\pi$ back into a sum over time gives $\nabla J = \E_\tau\big[\sum_t \gamma^t \Qpi(S_t,A_t)\nabla\log\pi_\theta(A_t|S_t)\big]$. Replacing $\Qpi(S_t,A_t)$ by $G_t$ is unbiased because $\E[G_t \mid S_0,A_0,\dots,S_t,A_t] = \Qpi(S_t,A_t)$ (Markov property). Finally, adding back the past rewards $\sum_{k \lt t}\gamma^k R_{k+1}$ (zero mean, see "causality") gives the full-return form $\E[R(\tau)\sum_t \nabla\log\pi_\theta(A_t|S_t)]$.
+  </div>
+  <div class="box practice small"><span class="box-title">Exercise</span>
+    Redo the warm-up "one step" derivation for a contextual bandit ($\gamma = 0$, $S \sim \rho$). Which terms of the theorem survive?
+  </div>
+</section>
+
+<section class="slide">
+  <h2><span class="kicker">Self-study</span>Occupancy measures and flow constraints</h2>
+  <div class="cols">
+    <div class="small">
+      <p><b>$d^\pi$ satisfies the constraints.</b> Let $\mu_t(s) = \P_\pi(S_t = s)$. Then $\mu_0 = \rho$ and $\mu_{t+1}(s') = \sum_{s,a} P(s'|s,a)\,\pi(a|s)\,\mu_t(s)$. Multiply by $(1-\gamma)\gamma^{t+1}$ and sum over $t \ge 0$:</p>
+      $$\textstyle d^\pi(s') - (1-\gamma)\rho(s') = \gamma \sum_{s,a} P(s'|s,a)\, d^\pi(s,a).$$
+    </div>
+    <div class="small">
+      <p><b>Conversely</b>, let $d \ge 0$ satisfy the constraints and $\pi_d(a|s) = d(s,a)/\sum_b d(s,b)$. In vector form, with $\bar d(s) = \sum_a d(s,a)$, the constraints read
+      $$\bar d^\top = (1-\gamma)\rho^\top + \gamma\, \bar d^\top P^{\pi_d},$$
+      whose unique solution is $\bar d^\top = (1-\gamma)\rho^\top (I - \gamma P^{\pi_d})^{-1}$, i.e. $\bar d = d^{\pi_d}$ on states. Then $d(s,a) = \bar d(s)\,\pi_d(a|s) = d^{\pi_d}(s,a)$.</p>
+    </div>
+  </div>
+  <p class="small">States with $\bar d(s) = 0$ are never visited: define $\pi_d(\cdot|s)$ arbitrarily there.</p>
+</section>
+
+<!-- HIDDEN (moved to Lecture 8). To show it: change class="slide-hidden" back to class="slide". -->
+<section class="slide-hidden section">
+  <div class="num">Part 5</div>
+  <h2>Regularised RL</h2>
+  <p>Back to the occupancy measure: add a convex regulariser.</p>
+</section>
+
+<!-- HIDDEN (moved to Lecture 8). To show it: change class="slide-hidden" back to class="slide". -->
+<section class="slide-hidden">
+  <h2>Entropy-regularised objective</h2>
+  <div class="eq-big">$$J_\tau(\pi) = \E_\pi\Big[\sum_t \gamma^t \big(r(S_t,A_t) + \tau\, \mathcal{H}(\pi(\cdot|S_t))\big)\Big], \qquad \mathcal{H}(p) = -\sum_a p(a)\log p(a)$$</div>
+  <ul>
+    <li>In $d$-space (Lecture 6): $\max_d \langle d, r\rangle + \tau\, \mathcal{H}_{\text{cond}}(d)$ over the flow polytope: a <b>strictly concave</b> problem (Neu, Jonsson, Gómez, 2017).</li>
+    <li>Why regularise: unique optimum, smooth dependence on $r$, built-in exploration, and a bridge to mirror descent.</li>
+  </ul>
+</section>
+
+<!-- HIDDEN (moved to Lecture 8). To show it: change class="slide-hidden" back to class="slide". -->
+<section class="slide-hidden">
+  <h2>Soft Bellman equations</h2>
+  <div class="eq-big">$$\begin{aligned}
+  Q_\tau^\star(s,a) &= r(s,a) + \gamma \sum_{s'} P(s'|s,a)\, V_\tau^\star(s') \\
+  V_\tau^\star(s) &= \tau \log \sum_a \exp\big(Q_\tau^\star(s,a)/\tau\big) \qquad \text{(soft max)}\\
+  \pi_\tau^\star(a|s) &= \exp\big((Q_\tau^\star(s,a) - V_\tau^\star(s))/\tau\big) \qquad \text{(softmax policy)}
+  \end{aligned}$$</div>
+  <ul class="small">
+    <li>$\tau \to 0$: the usual Bellman optimality equation and a greedy policy.</li>
+    <li>The optimal policy is a <b>softmax of Q</b>: exactly our tabular softmax parametrisation.</li>
+  </ul>
+</section>
+
+
+<!-- HIDDEN (too much at this stage; could serve as a summary table at the end of actor–critic). To show it: change class="slide-hidden" back to class="slide". -->
+<section class="slide-hidden">
+  <h2>Where we are going: two families, one gradient</h2>
+  <p class="small">Both estimate $\nabla_\theta J(\theta) = \E\big[\sum_t \gamma^t\, \Psi_t\, \nabla_\theta \log \pi_\theta(A_t|S_t)\big]$. They differ in the signal $\Psi_t$.</p>
+  <table>
+    <tr><th></th><th>Pure policy gradient</th><th>Actor–critic</th></tr>
+    <tr><td>signal $\Psi_t$</td><td>$G_t - b(S_t)$, with $b$ fixed or learned from returns</td><td>$\delta_t = R_{t+1} + \gamma V_w(S_{t+1}) - V_w(S_t)$, or $\hat A_t$</td></tr>
+    <tr><td>uses Bellman?</td><td><b>no</b>: Monte Carlo returns only</td><td><b>yes</b>: bootstrapped target</td></tr>
+    <tr><td>bias</td><td>unbiased (any fixed $b$)</td><td>biased unless $V_w = V^{\pi_\theta}$</td></tr>
+    <tr><td>variance</td><td>high</td><td>lower</td></tr>
+    <tr><td>update</td><td>after a full trajectory</td><td>every step (online)</td></tr>
+    <tr><td>parameters</td><td>$\theta$ (and maybe $w$ for $b$)</td><td>$\theta$ (actor) and $w$ (critic)</td></tr>
+  </table>
+</section>
+
+</main>
+
+<script src="../assets/katex/katex.min.js"></script>
+<script src="../assets/katex/auto-render.min.js"></script>
+<script src="../assets/macros.js"></script>
+<script src="../assets/maze.js"></script>
+<script src="../assets/pg.js"></script>
+<script src="../assets/deck.js"></script>
+</body>
+</html>
