@@ -11,6 +11,7 @@ They work **offline**: KaTeX is bundled in `assets/katex/`, so no internet is ne
 | 3 | Model-Free Prediction | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-03-model-free-prediction/) |
 | 6 | Policy Gradient Methods I | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-06-policy-gradient-1/) |
 | 7 | Policy Gradient Methods II | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-07-policy-gradient-2/) |
+| 8 | Modern Actor–Critic Methods | [Interactive slides](https://vernadelab.github.io/intro-rl/lecture-08-policy-gradient-3/) · [Colab notebook](https://colab.research.google.com/drive/1ncjE3_lgs2NLec8gAvvhE0AXqm4NCpP0?usp=sharing) |
 
 ```
 RL-UTN/
@@ -26,7 +27,8 @@ RL-UTN/
 ├── lecture-02-dynamic-programming/
 ├── lecture-03-model-free-prediction/
 ├── lecture-06-policy-gradient-1/
-└── lecture-07-policy-gradient-2/
+├── lecture-07-policy-gradient-2/
+└── lecture-08-policy-gradient-3/
 ```
 
 ## Presenting

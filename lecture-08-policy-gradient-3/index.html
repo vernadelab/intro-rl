@@ -1,0 +1,718 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modern Actor–Critic Methods</title>
+<link rel="stylesheet" href="../assets/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/theme.css">
+<style>
+  .deck > .slide-hidden { display: none; }
+  .goto-btn { font: 600 16px var(--font-text); padding: 4px 12px; border-radius: 8px; border: 1.5px solid var(--accent); background: #fff; color: var(--accent); cursor: pointer; vertical-align: 2px; margin-left: 6px; }
+  .goto-btn:hover { background: var(--accent-bg); }
+  .goto-row { position: absolute; right: var(--pad-x); top: 26px; }
+  @media print { .goto-btn { display: none; } }
+  .pg-hl { background: #fff2a8; border-radius: 4px; padding: 0 3px; }
+  .pg-stack .pg-step .katex-display { margin: 0.15em 0; text-align: left; }
+  .pg-stack .pg-step .katex-display > .katex { text-align: left; padding-left: 6px; }
+  .pg-stack .pg-note { font-size: 16px; color: var(--ink-soft); padding-left: 30px; margin: -2px 0 6px; line-height: 1.3; }
+  .tight li { margin-bottom: 6px; }
+  .syn-table td, .syn-table th { font-size: 18px; padding: 5px 14px; line-height: 1.25; }
+  .syn-table td:first-child { font-weight: 600; color: var(--ink-soft); }
+  .cnew { color: #2f5a24; } .cold { color: #2b5b84; }
+</style>
+</head>
+<!-- Lecture 8, built from Claire's plan "Modern Actor-Critic Methods: SAC and TRPO" (lecture_plan_sac_trpo.md, 3 Dec 2026).
+     22 content slides + section dividers. PPO and DDPG/TD3 are in the TA sessions. -->
+<body data-lecture="RL · Lecture 8 · Modern Actor–Critic Methods" data-author="Claire Vernade">
+<main class="deck">
+
+<section class="slide title-slide">
+  <h1>Modern Actor–Critic Methods</h1>
+  <div class="subtitle">Reinforcement Learning · Lecture 8 · SAC and TRPO</div>
+  <div class="author">Claire Vernade</div>
+  <div class="affil">University of Technology Nuremberg</div>
+  <div class="date">10 December 2026</div>
+</section>
+
+<!-- ============================================================ PART I -->
+<section class="slide section">
+  <div class="num">Part 1</div>
+  <h2>Introduction and recap</h2>
+  <p>How can we improve a policy <b>reliably</b> when actor and critic are neural networks?</p>
+</section>
+
+<!-- 2 -->
+<section class="slide" id="recap-ac">
+  <h2><span class="kicker">Recap</span>Vanilla actor–critic</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px">
+    <div class="box definition small" style="margin:0"><span class="box-title">Critic $V_\phi(s)$: policy evaluation by TD</span>
+      $$\delta_t = r_t + \gamma V_\phi(s_{t+1}) - V_\phi(s_t)$$
+      $$\phi \leftarrow \phi + \eta_c\, \delta_t\, \nabla_\phi V_\phi(s_t)$$
+      <span class="muted">semi-gradient: no gradient through the target</span></div>
+    <div class="box theorem small" style="margin:0"><span class="box-title">Actor $\pi_\theta(a|s)$: policy improvement by a PG step</span>
+      $$\theta \leftarrow \theta + \eta_a\, \delta_t\, \nabla_\theta \log \pi_\theta(a_t|s_t)$$
+      With an exact critic, $\E[\delta_t \mid s_t, a_t] = A^\pi(s_t,a_t)$: $\delta_t$ is an advantage estimate (Lecture 7).</div>
+  </div>
+  <div class="box discuss fragment" style="margin-top:16px; font-size:21px"><span class="box-title">Approximate policy iteration, all at once</span>
+    Evaluation and improvement happen <b>simultaneously</b>, both approximately: the critic evaluates a policy that keeps moving, and the actor follows a critic that is never exact.</div>
+  <aside class="notes">Notation: φ for the critic parameters (w in Lecture 7), η_c and η_a for the two step sizes. The point to stress is the last box: this is approximate policy iteration with both steps approximate and interleaved. Everything today regularises one side or the other.</aside>
+</section>
+
+<!-- 1: running examples + challenges (merged, 3 Dec) -->
+<section class="slide" id="examples">
+  <h2>Running examples: continuous state–action spaces</h2>
+  <div class="goto-row"><a class="goto-btn" href="https://colab.research.google.com/drive/1ncjE3_lgs2NLec8gAvvhE0AXqm4NCpP0?usp=sharing" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Notebook (Colab)</a></div>
+  <div class="cols" style="grid-template-columns: minmax(0,0.72fr) minmax(0,1.28fr); gap: 24px; font-size:18px">
+    <div class="box definition" style="margin:0"><span class="box-title">Recap (Lecture 7): the half-cheetah</span>
+      <svg viewBox="0 0 260 120" style="width:100%;max-width:240px;display:block;margin:4px auto 2px" aria-label="planar half-cheetah sketch">
+          <line x1="5" x2="255" y1="108" y2="108" stroke="#1b1d1a" stroke-width="2"/>
+          <g stroke="#2b5b84" stroke-width="7" stroke-linecap="round" fill="none">
+            <line x1="60" y1="48" x2="190" y2="44"/>
+            <polyline points="62,48 46,74 66,92 52,106"/>
+            <polyline points="188,44 200,70 184,88 200,105"/>
+          </g>
+          <circle cx="206" cy="36" r="11" fill="#2b5b84"/>
+          <g fill="#fff" stroke="#2b5b84" stroke-width="2"><circle cx="62" cy="48" r="4"/><circle cx="46" cy="74" r="4"/><circle cx="66" cy="92" r="4"/><circle cx="188" cy="44" r="4"/><circle cx="200" cy="70" r="4"/><circle cx="184" cy="88" r="4"/></g>
+          <line x1="190" y1="14" x2="250" y2="14" stroke="#b5541c" stroke-width="2.5" marker-end="url(#hcA)"/>
+          <defs><marker id="hcA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b5541c"/></marker></defs>
+          <text x="184" y="19" font-size="14" fill="#b5541c" text-anchor="end">forward speed</text>
+        </svg>
+      <ul class="tight small" style="margin:0">
+        <li>$s \in \R^{17}$ (joint angles and velocities), $a \in [-1,1]^6$ (torques)</li>
+        <li>reward = forward speed (capped at 1 per step), 1000 steps</li>
+        <li>Gaussian actor with $\tanh$, critic $(17{+}6) \to 256 \to 256 \to 1$</li>
+      </ul>
+    </div>
+    <div class="box theorem" style="margin:0; border:2px solid var(--accent); border-left-width:6px"><span class="box-title">Today: the continuous cart-pole</span>
+      <div class="cols" style="grid-template-columns: minmax(0,0.9fr) minmax(0,1.1fr); gap: 16px; align-items:start">
+        <div><svg viewBox="0 0 300 150" style="width:100%;max-width:300px;display:block;margin:2px auto 4px">
+          <defs><marker id="cpA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b5541c"/></marker></defs>
+          <line x1="10" x2="290" y1="128" y2="128" stroke="#1b1d1a" stroke-width="2"/>
+          <line x1="40" x2="40" y1="122" y2="134" stroke="#8a9086"/><line x1="260" x2="260" y1="122" y2="134" stroke="#8a9086"/>
+          <text x="40" y="147" font-size="12" text-anchor="middle" fill="#8a9086">−2.4</text><text x="260" y="147" font-size="12" text-anchor="middle" fill="#8a9086">2.4</text>
+          <rect x="140" y="100" width="56" height="26" rx="3" fill="#2b5b84"/>
+          <line x1="168" y1="100" x2="205" y2="26" stroke="#b5541c" stroke-width="6" stroke-linecap="round"/>
+          <line x1="168" y1="100" x2="168" y2="34" stroke="#8a9086" stroke-dasharray="3 3"/>
+          <path d="M168,62 A38,38 0 0 1 185,66" fill="none" stroke="#1b1d1a"/><text x="181" y="58" font-size="15" font-style="italic" fill="#1b1d1a">θ</text>
+          <line x1="80" y1="113" x2="136" y2="113" stroke="#b5541c" stroke-width="3" marker-end="url(#cpA)"/><text x="80" y="106" font-size="14" fill="#b5541c">F = 10a</text>
+          <line x1="168" y1="134" x2="168" y2="140" stroke="#1b1d1a"/><text x="176" y="146" font-size="14" font-style="italic" fill="#1b1d1a">x</text>
+        </svg>
+          <div class="small">Barto, Sutton &amp; Anderson (1983), with a <b>continuous</b> force. Steps of $0.02$ s, at most 500 steps.</div></div>
+        <div class="small">
+          <b>State</b> $s = (x, \dot x, \theta, \dot\theta) \in \R^4$; the networks see $(x, \dot x, \cos\theta, \sin\theta, \dot\theta)$.<br>
+          <b>Action</b> $a \in [-1, 1]$, force $F = 10\,a$ N.<br>
+          <b>Balance</b>: $+1$ per step, ends if $|\theta| > 12°$ or $|x| > 2.4$ (max 500).<br>
+          <b>Swing-up</b>: start hanging, $r = \tfrac12(1 + \cos\theta)\,e^{-x^2/2}$: needs <b>exploration</b>.
+        </div>
+      </div>
+      <div class="small" style="margin-top:6px; border-top:1px solid var(--rule); padding-top:6px">
+        <b>Actor</b> $\pi_\theta$: $a = \tanh\big(\mu_\theta(s) + \sigma_\theta(s)\,\varepsilon\big)$, $\varepsilon \sim \mathcal N(0,1)$, with $(\mu_\theta, \log\sigma_\theta)$ an MLP $5 \to 64 \to 64 \to 2$.
+        <b>Critics</b>: $Q_\phi(s,a)$, MLP $6 \to 64 \to 64 \to 1$ (SAC); $V_\phi(s)$ (TRPO).
+      </div>
+    </div>
+  </div>
+  <div class="cols" style="grid-template-columns: repeat(2, minmax(0,1fr)); gap: 20px; margin-top:12px; font-size:17px">
+    <div class="box practice fragment" style="margin:0; padding-top:6px; padding-bottom:6px"><span class="box-title">What breaks</span>
+      We cannot <b>tabulate</b> values (infinitely many states), nor <b>enumerate</b> actions: $\max_a Q(s,a)$, the greedy step, is itself an optimisation problem.</div>
+    <div class="box theorem fragment" style="margin:0; padding-top:6px; padding-bottom:6px"><span class="box-title">Partial fix</span>
+      Function approximation: a critic $Q_\phi$ or $V_\phi$, and an <b>actor</b> $\pi_\theta(a|s)$ that outputs a distribution over actions directly.</div>
+  </div>
+  <aside class="notes">Two running examples. The cheetah (Lecture 7) shows the scale of real continuous control: too heavy to train in class (MuJoCo, GPU, an hour or more), but it is in the notebook for home study. The cart-pole is small enough to train in seconds, so we can compare algorithms. Same parametrisation as the cheetah, just smaller: squashed Gaussian actor (mean and log-std, log-std soft-clamped to [−10, 2] as in Onno's code), critics on (s, a). TRPO in the notebook uses an unsquashed Gaussian with a state-independent σ. Then the two boxes (on click): the tabular tools of the course fail; actor and critic as function approximators (policy parametrisation itself was covered in Lectures 6–7). Notebook button: link to be added once the notebook is online. Notebook results (CPU, 3 seeds): SAC swing-up, α = 0 one seed never swings up (mean ≈ 150 at 40k steps vs ≈ 300 with α = 0.2 or automatic α); vanilla AC with Adam lr 0.1 fails (≈ 54/500), TRPO δ = 0.001 solves it on all seeds; KL per step of vanilla lr 0.1 is 10–1000, TRPO stays at δ.</aside>
+</section>
+
+<!-- 3 -->
+<section class="slide" id="gauss">
+  <h2>What does a continuous actor look like?</h2>
+  <div style="font-size:23px; margin:-8px 0 6px">$$\pi_\theta(\cdot|s):\quad a = \tanh\big(\cpol{\mu_\theta(s)} + \cpol{\sigma_\theta(s)}\,\varepsilon\big),\quad \varepsilon \sim \mathcal N(0,1), \qquad s = (0,\, 0,\, \theta,\, 0)$$</div>
+  <div class="w8-cpactor" data-snapshot="20000"></div>
+  <aside class="notes">The real actor of the notebook (SAC on the balance task, 64 hidden units), evaluated on states with the cart at the centre and at rest, and the pole at rest at angle θ. Left: the state and the mean force. Middle: mean action tanh μ_θ(s) as a function of θ, band = tanh(μ ± σ); grey zones = the episode ends (|θ| > 12°). Right: the density π_θ(·|s) at the selected θ (a density, not a probability: it can exceed 1). Buttons: the same run after 2k steps (flat mean, wide σ ≈ 0.8, return 57), 5k (a slope, return 201), 20k (a steep switch: push the cart towards the side the pole leans to, σ ≈ 0.3–0.4, return 500/500). Moved off the slide (say it if useful): vector actions use a diagonal Gaussian; the network has two outputs, the mean and the log-std (soft-clamped to [−10, 2]); entropy measures the spread (slide 9), KL measures change (slide 14).</aside>
+</section>
+
+<!-- 4 -->
+<section class="slide" id="weak">
+  <h2>Weaknesses of vanilla actor–critic</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px 20px; font-size:16px; line-height:1.3">
+    <div class="box practice" style="margin:0; padding:8px 14px"><span class="box-title">1 · Unstable updates: the gradient is local</span>
+      <div style="display:flex; gap:12px; align-items:center">
+        <div style="flex:1">Even the <b>exact</b> $\nabla J(\theta)$ is a tangent: a direction, not a safe step length. With shared parameters, one step changes $\pi$ at <b>all</b> states, and the states visited, $d^\pi$.</div>
+        <div class="w8-localgrad" style="flex:0 0 250px"></div>
+      </div></div>
+    <div class="box practice fragment" style="margin:0; padding:8px 14px"><span class="box-title">2 · Premature loss of exploration</span>
+      In continuous actions, exploration <b>is</b> the policy's noise $\sigma_\theta(s)$, and the gradient is free to shrink it. Cart-pole: $\sigma \approx 0.8 \to 0.3$ during training (slide 5). If it shrinks before the alternatives are evaluated, they never will be. <span class="muted">(Lecture 7: the maze runs locked onto the small exit.)</span></div>
+    <div class="box practice fragment" style="margin:0; padding:8px 14px"><span class="box-title">3 · Poor sample efficiency: one batch, one step</span>
+      <div style="display:flex; gap:12px; align-items:center">
+        <div style="flex:1">$\nabla J(\theta_k) = \E_{\tau \sim p_{\theta_k}}[\cdots]$ needs samples from the <b>current</b> policy. A batch $\mathcal B_j \sim p_{\theta_j}$, $j &lt; k$, has the <b>wrong distribution</b>: reusing it biases the estimate. <span class="muted">Fixes: importance weights (TRPO), off-policy critic (SAC).</span></div>
+        <div class="w8-reuse" data-theta="0" style="flex:0 0 270px"></div>
+      </div></div>
+    <div class="box practice fragment" style="margin:0; padding:8px 14px"><span class="box-title">4 · Critic errors: bootstrapping</span>
+      <b>Any</b> TD critic ($Q_\phi$ by SARSA, $V_\phi$ for the advantage) regresses on its <b>own</b> prediction, $y = r + \gamma V_\phi(s')$: its errors propagate along the trajectory. Worst for a $Q$ critic learned <b>off-policy</b> that the actor <b>maximises</b>: the actor seeks out exactly the states and actions where $Q_\phi$ is too high. <span class="muted">(SAC: two critics, target network.)</span></div>
+  </div>
+  <aside class="notes">1. "Local" is not about sampling: even with infinitely many trajectories, ∇J(θ) is first-order information. It gives the steepest direction at θ, not how far it stays valid: J curves away from its tangent (figure: a step α∇J that overshoots). With shared parameters, a step in θ moves the policy everywhere, and the state distribution with it. The student's gradient-clipping question is a reaction to exactly this; TRPO answers it (slides 24–25). 2. The cart-pole numbers are those of the slide 5 actor (2k → 20k steps). SAC keeps σ from collapsing too early. 3. Figure: the real cart-pole actors at θ = 0 (cart and pole at rest, upright). Blue dashed: the actor after 2k steps; dots: a batch of its actions. Green: the actor after 20k steps, which needs samples near a ≈ 0.95; the old batch has almost none there. Reusing it estimates the gradient of the wrong policy. Importance weights π_new/π_old correct the actions (slide 22, but huge weights when the policies are far apart: another reason for a trust region); SAC avoids the problem for the critic because P(s'|s,a) does not depend on the policy (slide 16). 4. Monte Carlo critics have no bootstrapping error, only variance. TD critics (Q by SARSA, V for δ) inherit their own errors through the target. For an on-policy V critic this is a bias in δ. For an off-policy Q critic that the actor maximises, it becomes systematic over-estimation (DQN lecture: max of noisy estimates), hence twin critics and target networks.</aside>
+</section>
+
+<!-- 5 -->
+<section class="slide" id="two-reg">
+  <h2>Two kinds of regularisation</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px">
+    <div><div class="box theorem" style="margin:0 0 6px; font-size:20px"><span class="box-title">SAC · regularise the objective</span>
+      Change <b>what</b> we optimise.</div>
+      <div class="w8-tworeg" data-side="sac"></div></div>
+    <div class="fragment"><div class="box definition" style="margin:0 0 6px; font-size:20px"><span class="box-title">TRPO · regularise the update</span>
+      Change <b>how</b> we optimise: same $J$, small steps.</div>
+      <div class="w8-tworeg" data-side="trpo"></div></div>
+  </div>
+  <p class="small fragment center" style="margin-top:10px">Complementary ideas, not alternatives: one could do both.</p>
+  <aside class="notes">The map of the lecture, as two pictures over the same (cartoon) return landscape J, with the policies on the horizontal axis from more deterministic to more random. Left: SAC adds the entropy to the objective; the curve changes, and so does its optimum (it moves towards more random policies; here it even moves to the broader peak). Right: TRPO keeps J but constrains each step to a KL ball around the current policy (blue bars); it follows J to the original optimum by small, safe steps. Weakness 2 (exploration) → entropy; weakness 1 (unstable steps) → trust region. Sample efficiency (replay) and critic errors (twin critics, target networks) come with SAC later.</aside>
+</section>
+
+<!-- ============================================================ PART II -->
+<section class="slide section">
+  <div class="num">Part 2</div>
+  <h2>SAC: objective regularisation</h2>
+  <p>Soft Actor–Critic (Haarnoja et al., 2018)</p>
+</section>
+
+<!-- 6 -->
+<section class="slide" id="maxent">
+  <h2><span class="kicker">Recap</span>Maximum-entropy RL</h2>
+  <div class="box theorem" style="margin-top:0; font-size:22px"><span class="box-title">Entropy-regularised objective (Lecture 7)</span>
+    $$J_\alpha(\pi) = \E_\pi\Big[\sum_{t\ge 0} \gamma^t \big(r_t + \alpha\, \mathcal H(\pi(\cdot|s_t))\big)\Big], \qquad \mathcal H(\pi(\cdot|s)) = -\E_{a\sim\pi}[\log \pi(a|s)]$$
+  </div>
+  <div class="cols" style="grid-template-columns: minmax(0,1.2fr) minmax(0,0.8fr); gap: 24px; align-items:start">
+    <div>
+      <p class="fragment" style="margin:0 0 2px; font-size:19px">The same objective, as a <b>modified reward</b> along the trajectory:</p>
+      <div class="pg-stack" style="font-size:18px">
+        <div class="pg-step fragment">
+          <div>$$\textbf{1.}\;\; \alpha\,\mathcal H\big(\pi(\cdot|s_t)\big) = \E_{a_t\sim\pi(\cdot|s_t)}\big[-\alpha\log\pi(a_t|s_t) \,\big|\, s_t\big]$$</div>
+          <div class="pg-note">Definition of the entropy, at the visited state $s_t$.</div>
+        </div>
+        <div class="pg-step fragment">
+          <div>$$\textbf{2.}\;\; \E_\pi\big[\gamma^t \alpha\,\mathcal H\big(\pi(\cdot|s_t)\big)\big] = \E_\pi\big[\gamma^t \big(\!-\alpha\log\pi(a_t|s_t)\big)\big]$$</div>
+          <div class="pg-note">Tower rule: the trajectory already draws $a_t \sim \pi(\cdot|s_t)$.</div>
+        </div>
+        <div class="pg-step fragment">
+          <div>$$\textbf{3.}\;\; J_\alpha(\pi) = \E_\pi\Big[\sum_{t\ge0} \gamma^t \big(r_t \;\crew{-\, \alpha \log \pi(a_t|s_t)}\big)\Big]$$</div>
+          <div class="pg-note">Sum over $t$. Bonus $-\alpha\log\pi(a_t|s_t)$: large when the action taken was unlikely. It depends on $\pi$ itself.</div>
+        </div>
+      </div>
+      <ul class="tight fragment" style="font-size:16px; margin-top:4px">
+        <li><b>Temperature</b> $\alpha > 0$: trade-off between return and randomness.</li>
+        <li>Entropy is <b>part of the objective</b>, accumulated over the future, not external exploration noise: the agent plans to reach states where it can stay random.</li>
+      </ul>
+    </div>
+    <div class="fragment"><div class="w8-boltz" data-show="q"></div>
+      <p class="muted center" style="margin:0; font-size:16px">Two good action regions: why commit to one?</p></div>
+  </div>
+  <aside class="notes">The rewrite, step by step: the entropy at s_t is the conditional mean of −α log π(a_t|s_t) given s_t (step 1); the trajectory already samples a_t ∼ π(·|s_t), so by the tower rule the two expectations agree term by term (step 2); sum over t (step 3). Caveat worth saying: this "reward" depends on π, so it is not a fixed MDP reward; for a fixed π it is, which is all we need for soft policy evaluation on the next slide. The figure: a Q-function over a one-dimensional action with two good regions. A plain RL agent would put all its mass on the slightly better one; a max-entropy agent keeps both, which is useful if the critic is wrong and for robustness.</aside>
+</section>
+
+<!-- 7 -->
+<section class="slide" id="soft-eval">
+  <h2>Soft policy evaluation</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 24px; font-size:20px">
+    <div class="box definition" style="margin:0"><span class="box-title">Standard (Lecture 3)</span>
+      $$V^\pi(s) = \E_{a\sim\pi}\big[Q^\pi(s,a)\big]$$
+      $$Q^\pi(s,a) = r(s,a) + \gamma\, \E_{s'}\big[V^\pi(s')\big]$$</div>
+    <div class="box theorem" style="margin:0"><span class="box-title">Soft</span>
+      $$V^\pi_\alpha(s) = \E_{a\sim\pi}\big[Q^\pi_\alpha(s,a) \crew{- \alpha \log \pi(a|s)}\big]$$
+      $$Q^\pi_\alpha(s,a) = r(s,a) + \gamma\, \E_{s'}\big[V^\pi_\alpha(s')\big]$$</div>
+  </div>
+  <p class="small" style="margin:10px 0 4px"><b>Convention</b>: $Q_\alpha^\pi(s,a)$ does <b>not</b> include the entropy of the current action (it is already chosen), but includes all <b>future</b> entropy.</p>
+  <div class="box theorem fragment" style="font-size:21px"><span class="box-title">Soft Bellman equation: substitute $V$ into $Q$</span>
+    $$Q^\pi_\alpha(s,a) = r(s,a) + \gamma\, \E_{s'\sim P(\cdot|s,a),\; a'\sim\pi(\cdot|s')}\big[Q^\pi_\alpha(s',a') \crew{- \alpha \log \pi(a'|s')}\big]$$
+    <span class="small">A Bellman equation for a fixed policy, like Lecture 3: we can learn $Q^\pi_\alpha$ by TD, with the extra term in the target.</span>
+  </div>
+  <p class="small muted fragment" style="margin-top:4px">For a fixed $\pi$ (bounded rewards and entropies), the soft Bellman operator is a $\gamma$-contraction: same proof as before, no new idea.</p>
+  <aside class="notes">Side by side, the only difference is the orange term in V. Explain the convention: the entropy bonus of a_t is paid in V(s_t), not in Q(s_t, a_t). Then substitute to get an equation in Q only, with a' sampled from π: this is the target the SAC critic will regress on (slide 16). Contraction: optional, no proof.</aside>
+</section>
+
+<!-- 8 -->
+<section class="slide" id="soft-improve">
+  <h2>Soft policy improvement: the discrete solution</h2>
+  <div class="goto-row"><button class="goto-btn" onclick="event.stopPropagation(); RLDeck.go(RLDeck.slides.indexOf(document.getElementById('app-lagrange')))">Lagrange multipliers (Appendix A) →</button></div>
+  <p class="small" style="margin-bottom:4px">Fix $Q$ and one state (drop $s$). Which distribution $p$ over actions maximises the soft value?</p>
+  <div class="pg-stack" style="font-size:21px">
+    <div class="pg-step">
+      <div>$$\max_{p \in \Delta(\A)} \;\sum_a p(a)\, Q(a) \;-\; \alpha \sum_a p(a) \log p(a)$$</div>
+      <div class="pg-note">Linear term (exploit $Q$) plus $\alpha \times$ entropy (stay random). Concave in $p$.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\mathcal L(p, \lambda) = \sum_a p(a) Q(a) - \alpha \sum_a p(a)\log p(a) + \lambda\Big(1 - \sum_a p(a)\Big)$$</div>
+      <div class="pg-note">Lagrange multiplier $\lambda$ for the normalisation $\sum_a p(a) = 1$ (positivity will come for free).</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\frac{\partial \mathcal L}{\partial p(a)} = Q(a) - \alpha\big(\log p(a) + 1\big) - \lambda = 0 \quad\Longrightarrow\quad p(a) = e^{Q(a)/\alpha}\, e^{-1-\lambda/\alpha}$$</div>
+      <div class="pg-note">Rearrange and exponentiate. The second factor does not depend on $a$: normalise.</div>
+    </div>
+  </div>
+  <div class="box theorem fragment" style="margin-top:4px; font-size:22px"><span class="box-title">Soft greedy policy</span>
+    $$p^\star(a) = \frac{e^{Q(a)/\alpha}}{\sum_b e^{Q(b)/\alpha}} \qquad \text{the softmax is the solution of an entropy-regularised problem}$$</div>
+  <aside class="notes">Do this derivation on the board or step by step with the fragments. Points to make: the objective is strictly concave, so the stationary point is the maximum; exponentials are positive, so the constraint p ≥ 0 is never active. Link to the tabular softmax policy of Lecture 6: there it was a choice of parametrisation; here it falls out of the optimisation.</aside>
+</section>
+
+<!-- 9 -->
+<section class="slide" id="soft-interp">
+  <h2>Interpreting soft greedy improvement</h2>
+  <div class="w8-soft w8-wide" data-q="1,1.8,2,0" data-alpha="1"></div>
+  <div class="cols" style="grid-template-columns: minmax(0,0.85fr) minmax(0,1.15fr); gap: 22px; margin-top:6px; font-size:17px; line-height:1.3">
+    <div>
+      <div class="box theorem" style="margin:0 0 6px; padding:6px 14px"><span class="box-title">Soft greedy policy (slide 11)</span>
+        $$p^\star(a) = \frac{e^{Q(a)/\alpha}}{\sum_b e^{Q(b)/\alpha}}$$</div>
+      <div class="fragment">$\alpha \to 0$: all mass on $\argmax_a Q(a)$ (greedy). &nbsp;$\alpha \to \infty$: uniform.<br>
+        Optimal value = <b>soft maximum</b>: $\max_p \{\langle p, Q\rangle + \alpha \mathcal H(p)\} = \alpha \log \sum_a e^{Q(a)/\alpha}$.</div>
+    </div>
+    <div class="box algo fragment" style="margin:0; padding:6px 14px"><span class="box-title">Soft policy iteration (tabular)</span>
+      Start from any $\pi_0$. For $k = 0, 1, 2, \dots$
+      <ol style="margin:2px 0 4px; padding-left:22px">
+        <li><b>Soft evaluation</b> (slide 10): compute $Q^{\pi_k}_\alpha$, the fixed point of
+          $Q(s,a) = r(s,a) + \gamma\, \E_{s',\, a' \sim \pi_k}\big[Q(s',a') - \alpha \log \pi_k(a'|s')\big]$
+          <span class="muted">(iterate this operator, or learn it by TD)</span>.</li>
+        <li><b>Soft greedy improvement</b>, in <b>every</b> state $s$: $\;\pi_{k+1}(a|s) = \dfrac{e^{Q^{\pi_k}_\alpha(s,a)/\alpha}}{\sum_b e^{Q^{\pi_k}_\alpha(s,b)/\alpha}}$.</li>
+      </ol>
+      Then $Q^{\pi_{k+1}}_\alpha \ge Q^{\pi_k}_\alpha$ and $\pi_k \to \pi^\star_\alpha$ <span class="muted">(Haarnoja et al., 2018a; finite actions; no proof)</span>. Policy iteration of Lecture 4, with the max replaced by the soft max.
+    </div>
+  </div>
+  <aside class="notes">Q = (1, 1.8, 2, 0). Click the α buttons: α = 0.01 puts almost everything on a3 (Q = 2); α = 0.1 still almost greedy, but a2 (1.8) starts to get mass (≈ 0.12); α = 1: 0.16, 0.35, 0.43, 0.06; α = 10: nearly uniform. Note a2 and a3 are nearly equal for moderate α: the soft greedy policy does not throw away an almost-as-good action. The soft maximum lies above max Q (2) and tends to it as α → 0; substituting p* back into the objective gives it (optional). Soft policy iteration: step 1 is the evaluation of slide 10 for the current policy π_k (the bar chart is one state of step 2, with Q = Q^{π_k}_α(s, ·)). Step 2 needs the sum over actions in the denominator: fine for 4 actions, not for a continuous action, which is the next slide. Improvement and convergence: Haarnoja et al. (2018), Lemma 2 and Theorem 1.</aside>
+</section>
+
+<!-- 10 -->
+<section class="slide" id="why-actor">
+  <h2>Continuous actions: why learn an actor?</h2>
+  <div style="font-size:22px; margin:-6px 0 -4px">$$p^\star(a|s) = \frac{e^{Q(s,a)/\alpha}}{Z(s)}, \qquad Z(s) = \int_{\A} e^{Q(s,b)/\alpha}\, db \quad (\text{assumed finite})$$</div>
+  <div class="cols" style="grid-template-columns: minmax(0,0.8fr) minmax(0,1.2fr); gap: 28px; font-size:20px">
+    <div>
+      <ul class="tight" style="font-size:19px">
+        <li>Computing $Z(s)$ is an integral over $\A \subset \R^m$, at <b>every</b> state: intractable in general.</li>
+        <li class="fragment">Even sampling from $p^\star$ is hard (MCMC at every step?).</li>
+      </ul>
+      <div class="box theorem fragment" style="margin:8px 0 0; padding:6px 14px; font-size:17px; line-height:1.3"><span class="box-title">Instead: an actor, a parametric policy family</span>
+        $\{\pi_\theta : \theta \in \R^d\}$, $\theta$ = network weights. E.g. a squashed Gaussian, $a = \tanh\big(\mu_\theta(s) + \sigma_\theta(s)\,\varepsilon\big)$: easy to sample, density known.<br>
+        Goal: $\pi_\theta(\cdot|s)$ as <b>close as possible</b> to $p^\star(\cdot|s)$, in every state. Closeness measured by the KL:
+        $$\theta^\star \in \argmin_\theta\; \E_s\Big[D_{\rm KL}\big(\pi_\theta(\cdot|s) \,\Vert\, p^\star(\cdot|s)\big)\Big]$$
+        <span class="muted">The family is restricted: the best $\pi_\theta$ need not capture all the modes (right). Next slide: the loss this gives.</span></div>
+    </div>
+    <div class="fragment"><div class="w8-boltz" data-show="fit" data-alpha="0.3"></div></div>
+  </div>
+  <aside class="notes">Same formula as slide 11, with a sum replaced by an integral. With a finite action set we just compute the softmax; in R^6 (the cheetah) we cannot. So we learn an actor in a tractable family {π_θ} and ask it to be close to p*, in KL (box, bottom left); the next slide turns this into the SAC actor loss. Why this direction of the KL: the normaliser Z drops out (next slide), and it is mode-seeking (the widget). The widget anticipates the next slide: the green Gaussian is the one minimising KL(π_θ ‖ p*), the SAC criterion. Small α: the Boltzmann density has two narrow modes and the Gaussian picks one. Large α: p* is broad and the Gaussian covers both. Toggle "show Q(s, ·)": the raw critic (orange, right axis) next to its Boltzmann density; smaller α sharpens the density around the maxima of Q. Z(s) is computed numerically (a 401-point Riemann sum on [−1, 1]): fine in one dimension, hopeless in R^6 (a grid with 401 points per axis has 4·10^15 points).</aside>
+</section>
+
+<!-- 11 -->
+<section class="slide" id="sac-actor">
+  <h2>Deriving the SAC actor loss</h2>
+  <p class="small" style="margin-bottom:2px">Freeze the critic $Q_\phi$. Project the soft greedy policy onto the actor family:</p>
+  <div class="pg-stack" style="font-size:21px">
+    <div class="pg-step">
+      <div>$$\min_\theta\; D_{\rm KL}\Big(\pi_\theta(\cdot|s) \;\Big\Vert\; \frac{e^{Q_\phi(s,\cdot)/\alpha}}{Z_\phi(s)}\Big)$$</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$= \E_{a\sim\pi_\theta(\cdot|s)}\Big[\log \pi_\theta(a|s) - \frac{Q_\phi(s,a)}{\alpha} + \htmlClass{pg-hl}{\log Z_\phi(s)}\Big]$$</div>
+      <div class="pg-note">Definition $D_{\rm KL}(p\Vert q) = \E_p[\log p - \log q]$, with $\log q = Q_\phi/\alpha - \log Z_\phi$.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\htmlClass{pg-hl}{\log Z_\phi(s)} \text{ does not depend on } \theta: \text{ drop it, multiply by } \alpha, \text{ average over replay states } s\sim\mathcal D$$</div>
+    </div>
+  </div>
+  <div class="box theorem fragment" style="margin-top:6px; font-size:22px"><span class="box-title">SAC actor loss</span>
+    $$L_\pi(\theta) = \E_{s\sim\mathcal D,\; a\sim\pi_\theta(\cdot|s)}\big[\,\alpha \log \pi_\theta(a|s) \;-\; Q_\phi(s,a)\,\big]$$
+    <span class="small">$-Q_\phi$: choose actions the critic likes. $+\alpha \log\pi_\theta$: keep the entropy high. This is just the statewise regularised improvement objective of slide 11, written as a loss.</span>
+  </div>
+  <aside class="notes">The intractable normaliser disappears: that is why the KL in this direction is used (it is also mode-seeking, as the previous widget showed). Check: −L_π/α = E[Q/α − log π] = (1/α)(E_π[Q] + α H(π)), the objective of slide 11 for the state s. In the cheetah code (sac.py): loss_actor = (alpha * lp − min(q1, q2)).mean().</aside>
+</section>
+
+<!-- 12 -->
+<section class="slide" id="reparam">
+  <h2>The reparametrisation trick</h2>
+  <p style="margin:-6px 0 2px; font-size:19px">$L_\pi(\theta) = \E_{s\sim\mathcal D}\,\E_{\htmlClass{pg-hl}{a\sim\pi_\theta(\cdot|s)}}\big[\alpha \log \pi_\theta(a|s) - Q_\phi(s,a)\big]$: &nbsp;$\theta$ is in the distribution we sample from. How do we get $\nabla_\theta L_\pi$?</p>
+  <div class="pg-stack" style="font-size:20px">
+    <div class="pg-step fragment">
+      <div>$$\textbf{1.}\;\; a \sim \pi_\theta(\cdot|s) \quad\Longleftrightarrow\quad a = f_\theta(s,\varepsilon) = \mu_\theta(s) + \sigma_\theta(s)\,\varepsilon, \qquad \htmlClass{pg-hl}{\varepsilon \sim \mathcal N(0, I)}$$</div>
+      <div class="pg-note">Sample fixed noise, then shift and scale it. The distribution of $\varepsilon$ does not depend on $\theta$.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\textbf{2.}\;\; L_\pi(\theta) = \E_{s\sim\mathcal D}\,\E_{\htmlClass{pg-hl}{\varepsilon}}\Big[\alpha \log \pi_\theta\big(f_\theta(s,\varepsilon)\big|s\big) - Q_\phi\big(s, f_\theta(s,\varepsilon)\big)\Big]$$</div>
+      <div class="pg-note">Same number as before. Now $\theta$ appears only inside the function being averaged.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\textbf{3.}\;\; \nabla_\theta L_\pi(\theta) = \E_{s,\,\varepsilon}\Big[\htmlClass{pg-hl}{\nabla_\theta}\Big(\alpha \log \pi_\theta\big(f_\theta(s,\varepsilon)\big|s\big) - Q_\phi\big(s, f_\theta(s,\varepsilon)\big)\Big)\Big]$$</div>
+      <div class="pg-note">The averaging distribution is fixed, so the gradient goes inside the expectation.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$\textbf{4.}\;\; \nabla_\theta\, Q_\phi\big(s, f_\theta(s,\varepsilon)\big) = \big(\nabla_\theta f_\theta(s,\varepsilon)\big)^\top\, \htmlClass{pg-hl}{\nabla_a Q_\phi(s,a)}\big|_{a = f_\theta(s,\varepsilon)}$$</div>
+      <div class="pg-note">Chain rule through the action: the critic's <b>slope</b> says which way to move each sampled action ($\phi$ fixed). Same for $\log\pi_\theta$, which also depends on $\theta$ directly.</div>
+    </div>
+  </div>
+  <div class="box theorem fragment" style="margin:4px 0 0; padding:6px 14px; font-size:19px"><span class="box-title">Result: the pathwise gradient of the SAC actor loss</span>
+    $$\nabla_\theta L_\pi(\theta) = \E_{s\sim\mathcal D,\;\varepsilon}\Big[\alpha\,\nabla_\theta \log\pi_\theta(a|s) + \big(\nabla_\theta f_\theta(s,\varepsilon)\big)^{\!\top}\big(\alpha\,\nabla_a \log\pi_\theta(a|s) - \nabla_a Q_\phi(s,a)\big)\Big]_{a = f_\theta(s,\varepsilon)}$$
+    <span style="font-size:16px">In practice: sample $\varepsilon$, compute $a = f_\theta(s,\varepsilon)$, evaluate $\alpha\log\pi_\theta(a|s) - Q_\phi(s,a)$, and let autodiff do steps 3–4.</span></div>
+  <p class="muted fragment" style="margin:4px 0 0; font-size:15px; line-height:1.3">For comparison, without reparametrisation (Lecture 6): the score function, $\nabla_\theta \E_{a\sim\pi_\theta}[Q] = \E\big[Q\,\nabla_\theta\log\pi_\theta(a|s)\big]$. It uses only the <b>values</b> of $Q$: it works for discrete actions, but it is noisier.</p>
+  <aside class="notes">Four steps; the highlighted parts are the moves. Reading the result box: the first term α∇_θ log π_θ(a|s) is the direct dependence of the density on θ, with a held fixed; the second term is everything that flows through the action a = f_θ(s, ε), the entropy part α∇_a log π and the critic part −∇_a Q. This is Haarnoja et al. (2018a), eq. (13). 1: rewrite sampling as "fixed noise, then a deterministic map" (a Gaussian sample is μ + σε). 2: the same expectation, written over ε: θ has moved from the distribution into the function. 3: since the averaging distribution no longer depends on θ, swap gradient and expectation. 4: chain rule through the action; the critic's slope ∇_a Q tells each sampled action which way to go. The α log π term is differentiated through a and directly in θ (for a plain Gaussian, log π(μ + σε) = −ε²/2 − log σ − const, so its gradient is −1/σ in σ: it pushes the spread up, the entropy bonus). Worked 1-D example if asked: Q(a) = −(a − 2)², then L = (μ − 2)² + σ² − α log σ + const, minimised at μ = 2, σ² = α/2, which is exactly the Boltzmann policy N(2, α/2). Score function, if asked: there θ changes the weights of fixed actions (differentiate the density, ∇π = π ∇log π), here θ moves the actions (chain rule). Both are exact; the score function needs no ∇_a Q, hence discrete actions and black-box returns, but has higher variance. tanh squashing: log π(a|s) = log N(u) − Σ_i log(1 − tanh² u_i) (Haarnoja et al., 2018b, Appendix C). Code: sac.py, sample_and_log_prob, then loss_actor = (alpha * lp − min(q1, q2)).mean().</aside>
+</section>
+
+<!-- 13 -->
+<section class="slide" id="sac-algo">
+  <h2>Assembling SAC: an off-policy actor–critic</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 22px; font-size:17px; line-height:1.3">
+    <div>
+      <div class="box definition" style="margin:0 0 8px; padding:6px 14px"><span class="box-title">Vanilla actor–critic: one batch, one step</span>
+        Critic $V_\phi$ by TD evaluates the policy that <b>chose</b> the stored actions. Actor gradient $\E_{a\sim\pi_\theta}[\delta\,\nabla_\theta\log\pi_\theta]$ needs actions from the <b>current</b> policy. Old data is wrong for both (slide 6, weakness 3).</div>
+      <div class="box theorem fragment" style="margin:0 0 8px; padding:6px 14px"><span class="box-title">SAC: a replay buffer $\mathcal D$, as in DQN</span>
+        From $\mathcal D$ it only takes transitions $(s,a,r,s')$: $P(s'|s,a)$ does not depend on who chose $a$. Every action the <b>current</b> policy must score is drawn <b>fresh</b>: $a' \sim \pi_\theta(\cdot|s')$ in the target, $a = f_\theta(s,\varepsilon)$ in the actor loss. A $Q$-critic can evaluate $\pi_\theta$ from anyone's data.<br>
+        <span class="muted">Store everything, reuse each transition many times. Still needs a buffer that covers the states the policy visits.</span></div>
+      <div class="box practice fragment" style="margin:0; padding:6px 14px"><span class="box-title">Practical SAC (mention only)</span>
+        <b>Twin critics</b>: min of two $Q$'s in target and actor loss <span class="muted">(Fujimoto et al., 2018; Haarnoja et al., 2018b, §6)</span>. <b>Automatic temperature</b>: tune $\alpha$ to a target entropy <span class="muted">(Haarnoja et al., 2018b, §5)</span>. See the companion Colab.</div>
+    </div>
+    <div class="box algo" style="margin:0; padding:6px 14px; font-size:18px"><span class="box-title">SAC, single critic, fixed $\alpha$</span>
+      Repeat:
+      <ol>
+        <li><b>Act</b> $a \sim \pi_\theta(\cdot|s)$, store $(s,a,r,s')$ in $\mathcal D$</li>
+        <li>Sample a minibatch from $\mathcal D$; for each $s'$ draw a fresh $a' \sim \pi_\theta(\cdot|s')$:
+          $$y = r + \gamma\big[Q_{\bar\phi}(s',a') - \alpha \log \pi_\theta(a'|s')\big]$$</li>
+        <li><b>Critic</b>: gradient step on $L_Q(\phi) = \E_{\mathcal D}\big[(Q_\phi(s,a) - y)^2\big]$ <span class="muted">(no gradient through $y$)</span></li>
+        <li><b>Actor</b>: gradient step on $L_\pi(\theta)$, fresh $a = f_\theta(s,\varepsilon)$ <span class="muted">(slides 14–15)</span></li>
+        <li><b>Target</b>: $\bar\phi \leftarrow \tau \phi + (1-\tau)\bar\phi$ <span class="muted">(slow copy, as in DQN)</span></li>
+      </ol>
+      <span class="small muted">Terminal masks omitted.</span>
+    </div>
+  </div>
+  <aside class="notes">Replay is not new to SAC: it comes from DQN (Q-learning with a replay buffer and target networks; experience replay goes back to Lin, 1992). What is new compared with the vanilla actor–critic of slide 3 is that SAC is off-policy, and replay is what this buys. Why it is allowed: the buffer only provides transitions, and P(s'|s,a) is the same whoever chose a. The critic is a Q-function whose target uses a fresh a' from the current policy, so it evaluates the current policy (as Q-learning evaluates the greedy one); the actor loss uses buffer states but fresh actions. What is ignored: the states in the buffer come from older policies, not from d^π of the current one (no correction is made; Lecture 7 Appendix B on occupancy measures). Vanilla AC cannot do this: a V critic learned by TD on old transitions evaluates the old policy, and the score-function gradient needs actions from the current policy (or importance weights, which is TRPO's route). The critic target is the soft Bellman equation of slide 10 with a sampled a' and the target network Q_bar (Polyak averaging). Cheetah numbers (forlac-tutorial/sac.py): buffer 100k, batch 256, γ = 0.99, Adam with lr 3e-4 (actor) and 1e-3 (critic), τ = 0.005, two critics with min, α tuned automatically towards target entropy −6 (= −action dimension), 100 random-action steps before learning. It runs after about 200k steps.</aside>
+</section>
+
+<!-- ============================================================ PART III -->
+<section class="slide section">
+  <div class="num">Part 3</div>
+  <h2>TRPO: algorithmic regularisation</h2>
+  <p>Trust Region Policy Optimization (Schulman et al., 2015)</p>
+</section>
+
+<!-- 14 -->
+<section class="slide" id="guarantee">
+  <h2>Can we guarantee policy improvement?</h2>
+  <p>Back to the ordinary objective $J(\pi)$: no entropy in this part.</p>
+  <div class="box theorem" style="font-size:21px"><span class="box-title">Policy improvement theorem (Lecture 4)</span>
+    If $\;\E_{a\sim\pi'(\cdot|s)}\big[A^\pi(s,a)\big] \ge 0\;$ for <b>every</b> state $s$, then $V^{\pi'}(s) \ge V^\pi(s)$ for every state $s$.</div>
+  <ul class="fragment">
+    <li>Tabular: we can improve each state independently (greedy), so the condition holds.</li>
+    <li>Neural networks: one update changes $\pi'$ at <b>all</b> states at once, some up, some down. We cannot check the condition state by state.</li>
+  </ul>
+  <div class="box discuss fragment" style="font-size:22px"><span class="box-title">Question</span>
+    Can we quantify the improvement <b>averaged over states</b>, $J(\pi') - J(\pi)$, exactly?</div>
+  <aside class="notes">Recall the policy improvement theorem from the dynamic programming lecture: greedy improvement makes the advantage non-negative everywhere. With shared parameters we lose the "everywhere". What we want instead is one number, the improvement in J, in terms of quantities we can estimate. That is the performance difference lemma.</aside>
+</section>
+
+<!-- 15 -->
+<section class="slide" id="pdl">
+  <h2>The performance difference lemma</h2>
+  <p class="small" style="margin-bottom:2px">Use $A^\pi(s,a) = r(s,a) + \gamma\, \E_{s'}[V^\pi(s')] - V^\pi(s)$, and run the <b>new</b> policy $\pi'$:</p>
+  <div class="pg-stack" style="font-size:21px">
+    <div class="pg-step">
+      <div>$$\E_{\pi'}\Big[\sum_{t\ge0} \gamma^t A^\pi(s_t,a_t)\Big] = \E_{\pi'}\Big[\sum_{t\ge0} \gamma^t \big(r_t + \gamma V^\pi(s_{t+1}) - V^\pi(s_t)\big)\Big]$$</div>
+      <div class="pg-note">Tower rule: given $(s_t, a_t)$, the next state under $\pi'$ has the same law $P(\cdot|s_t,a_t)$.</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$= \E_{\pi'}\Big[\sum_t \gamma^t r_t\Big] + \E_{\pi'}\big[\cancel{\gamma V^\pi(s_1)} - V^\pi(s_0) \;+\; \cancel{\gamma^2 V^\pi(s_2)} - \cancel{\gamma V^\pi(s_1)} \;+\; \cdots\big]$$</div>
+      <div class="pg-note">The value terms <b>telescope</b> (bounded values, $\gamma^t V^\pi(s_t) \to 0$).</div>
+    </div>
+    <div class="pg-step fragment">
+      <div>$$= J(\pi') - \E_{s_0}\big[V^\pi(s_0)\big] = J(\pi') - J(\pi)$$</div>
+      <div class="pg-note">Same initial distribution for both policies.</div>
+    </div>
+  </div>
+  <div class="box theorem fragment" style="margin-top:4px; font-size:22px"><span class="box-title">Performance difference lemma (Kakade &amp; Langford, 2002)</span>
+    $$J(\pi') - J(\pi) = \E_{\cpol{\pi'}}\Big[\sum_{t\ge0} \gamma^t A^{\cfut{\pi}}(s_t,a_t)\Big]$$
+    <span class="small">The improvement is the accumulated advantage of the <b>new</b> policy's actions, measured with the <b>old</b> policy's advantage.</span>
+  </div>
+  <aside class="notes">Write the first terms explicitly on the board: −V(s0) + γV(s1) − γV(s1) + γ²V(s2) − ... only −V(s0) survives. Exact, no approximation. Sanity check: π' = π gives E_π[A^π] = 0 at every state, so 0 = 0. If π' is greedy w.r.t. Q^π, every term is ≥ 0: the policy improvement theorem again.</aside>
+</section>
+
+<!-- 16 -->
+<section class="slide" id="occupancy">
+  <h2>Discounted state occupancy</h2>
+  <div class="box definition" style="margin-top:0; font-size:21px"><span class="box-title">Normalised discounted visitation</span>
+    $$d^\pi(s) = (1-\gamma) \sum_{t\ge0} \gamma^t\, \Pr_\pi(s_t = s) \qquad \text{(a probability distribution; for continuous } \S\text{ a measure)}$$
+    <span class="small">Lecture 7, Appendix B: the occupancy measure, there with actions.</span></div>
+  <div class="fragment" style="font-size:22px">Swap sum and expectation in the lemma:
+    $$J(\pi') - J(\pi) = \frac{1}{1-\gamma}\; \E_{s \sim \cpol{d^{\pi'}},\; a \sim \cpol{\pi'}(\cdot|s)}\big[A^{\cfut{\pi}}(s,a)\big]$$</div>
+  <div class="box practice fragment" style="font-size:21px"><span class="box-title">The problem</span>
+    Our data comes from the <span class="cold"><b>old</b></span> policy $\pi$: states from $d^\pi$, actions from $\pi$. The formula needs states and actions from the <span class="cnew"><b>new</b></span> one, which we have not run yet.</div>
+  <aside class="notes">Colour code: green = new policy (states and actions), blue = old policy (advantage). Σ_t γ^t E[f(s_t)] = (1/(1−γ)) E_{d}[f]. The left side is what we want to maximise over π'; to evaluate it for a candidate π' we would need to run π'. The next two slides remove the two green parts: states (approximation) and actions (exact, importance sampling).</aside>
+</section>
+
+<!-- 17 -->
+<section class="slide" id="surrogate">
+  <h2>Approximate state visitation: the surrogate</h2>
+  <div style="font-size:22px; margin-top:-6px">Replace $\cpol{d^{\pi'}}$ by $\cfut{d^{\pi}}$:
+    $$L_\pi(\pi') = J(\pi) + \frac{1}{1-\gamma}\; \E_{s\sim \cfut{d^{\pi}},\; a\sim \cpol{\pi'}(\cdot|s)}\big[A^{\pi}(s,a)\big]$$</div>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 28px; align-items:center; font-size:20px">
+    <div class="w8-traj"></div>
+    <div>
+      <ul class="tight">
+        <li>Small policy change: trajectories, hence visited states, stay <b>similar</b>.</li>
+        <li class="fragment">Large change: they <b>diverge</b>, and $d^{\pi'} \ne d^\pi$.</li>
+        <li class="fragment">At the current policy, $L_\pi$ agrees with $J$ in <b>value and first derivative</b>: $L_\pi(\pi) = J(\pi)$, $\nabla L_\pi(\pi_\theta)|_{\theta_{\rm old}} = \nabla J(\pi_\theta)|_{\theta_{\rm old}}$ (usual regularity).</li>
+      </ul>
+      <div class="box practice small fragment" style="margin-top:6px"><span class="box-title">Caution</span>A local approximation, not an equality for arbitrary $\pi'$.</div>
+    </div>
+  </div>
+  <aside class="notes">The figure: blue trajectories from the data policy; green dashed from a nearby policy (same region of the state space); orange dashed from a far-away policy (different states, so d^π is a bad proxy). The first-order agreement: the gradient of L_π at π is exactly the policy gradient (the d^{π'} dependence only enters at second order). So following ∇L for a tiny step is vanilla PG; the question is how far we can trust L.</aside>
+</section>
+
+<!-- 18 -->
+<section class="slide" id="is">
+  <h2>Importance sampling: reuse old-policy actions</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1.15fr) minmax(0,0.85fr); gap: 28px; font-size:20px">
+    <div>
+      Multiply and divide by the old probability:
+      $$\sum_a \pi'(a)\, f(a) = \sum_a \pi(a)\, \frac{\pi'(a)}{\pi(a)}\, f(a) = \E_{a\sim\pi}\Big[\frac{\pi'(a)}{\pi(a)} f(a)\Big]$$
+      <span class="small">Needs $\pi(a) > 0$ wherever $\pi'(a) > 0$ (support). Continuous actions: ratio of densities.</span>
+      <div class="box theorem fragment" style="margin-top:10px"><span class="box-title">Practical surrogate (constants dropped)</span>
+        $$L(\theta) = \E_{s\sim d^{\pi_{\rm old}},\; a\sim\pi_{\rm old}}\Big[\frac{\pi_\theta(a|s)}{\pi_{\rm old}(a|s)}\, \hat A(s,a)\Big]$$
+        <span class="small">Computable from old data, for <b>any</b> candidate $\theta$.</span></div>
+    </div>
+    <div>
+      <div class="box discuss fragment" style="margin:0"><span class="box-title">Example</span>
+        Two actions, $\pi_{\rm old} = (0.5, 0.5)$, $\pi_\theta = (0.7, 0.3)$, $\hat A = (+2, -2)$:
+        $$0.5 \cdot \tfrac{0.7}{0.5}\cdot 2 \;+\; 0.5\cdot \tfrac{0.3}{0.5}\cdot(-2) = 1.4 - 0.6 = 0.8$$
+        <span class="small">= $\E_{\pi_\theta}[\hat A] = 0.7\cdot 2 - 0.3\cdot 2$ ✓</span></div>
+      <p class="small fragment" style="margin-top:10px">At $\theta = \theta_{\rm old}$: $\nabla_\theta \frac{\pi_\theta}{\pi_{\rm old}} = \nabla_\theta \log \pi_\theta$, so $\nabla L(\theta_{\rm old})$ is the <b>vanilla policy gradient</b> (up to the occupancy normalisation).</p>
+      <div class="box practice small fragment"><span class="box-title">Note</span>The ratio corrects the <b>action</b> sampling exactly. It does <b>not</b> correct the state-distribution shift (that was slide 21).</div>
+    </div>
+  </div>
+  <aside class="notes">This is the trick that lets TRPO (and PPO, in the TA session) evaluate many candidate policies on one batch. The example makes the numbers concrete; the check on the right shows the identity. The gradient remark connects to Lectures 6–7: maximising L by tiny steps is vanilla PG with advantage estimates.</aside>
+</section>
+
+<!-- 19 -->
+<section class="slide" id="why-trust">
+  <h2>Why a trust region?</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1.05fr) minmax(0,0.95fr); gap: 28px; align-items:start; font-size:20px">
+    <div class="w8-surrogate"></div>
+    <div>
+      The surrogate is tangent to $J$ at $\theta_{\rm old}$, but they <b>diverge</b> far from it.
+      <div class="box theorem" style="margin-top:10px"><span class="box-title">A TRPO-style bound (Schulman et al., 2015)</span>
+        $$J(\pi') \;\ge\; L_\pi(\pi') - C\, \sup_s D_{\rm KL}\big(\pi(\cdot|s) \Vert \pi'(\cdot|s)\big)$$
+        <span class="small">e.g. $C = \dfrac{4\gamma\, \sup_{s,a}|A^\pi(s,a)|}{(1-\gamma)^2}$ for bounded advantages. No proof.</span></div>
+      <ul class="small tight fragment">
+        <li>Control the approximation error by controlling the <b>policy divergence</b>.</li>
+        <li>Equality at $\pi' = \pi$, so improving the lower bound improves $J$: <b>monotonic improvement</b>.</li>
+      </ul>
+    </div>
+  </div>
+  <aside class="notes">Figure: black = true J, blue dashed = surrogate (same value and slope at θ_old), green (on click) = the lower bound L − C·KL, which touches J at θ_old and stays below it. Maximising the green curve gives θ_new, a guaranteed improvement on J (black dot above θ_old's value). This is a minorise–maximise scheme. The constant C is huge in practice (1/(1−γ)² with γ = 0.99 is 10⁴), so the theory-driven step would be tiny: the practical algorithm replaces the penalty by a constraint.</aside>
+</section>
+
+<!-- 20 -->
+<section class="slide" id="trpo-problem">
+  <h2>The practical TRPO problem</h2>
+  <div class="box theorem" style="margin-top:0; font-size:21px"><span class="box-title">Trust-region subproblem</span>
+    $$\max_\theta\; \E_{\rm old}\Big[\frac{\pi_\theta(a|s)}{\pi_{\rm old}(a|s)}\hat A(s,a)\Big] \quad \text{s.t.} \quad \E_{s\sim d^{\pi_{\rm old}}}\Big[D_{\rm KL}\big(\pi_{\rm old}(\cdot|s)\Vert\pi_\theta(\cdot|s)\big)\Big] \le \delta$$</div>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 24px; font-size:19px">
+    <div>
+      <b>Why policy distance, not parameter distance?</b> <span class="small">(Recall the gradient-clipping question from Lecture 7: clipping bounds $\|\Delta\theta\|$.)</span>
+      $$D_{\rm KL}\big(\mathcal N(\mu_0,\sigma^2)\Vert\mathcal N(\mu_1,\sigma^2)\big) = \frac{(\mu_1-\mu_0)^2}{2\sigma^2}$$
+      <span class="small">The same change of mean is a small or a huge change of <b>behaviour</b>, depending on $\sigma$.</span>
+      <ul class="small tight fragment" style="margin-top:8px">
+        <li>Average KL over $d^{\pi_{\rm old}}$, not the worst case of slide 23: estimable from samples.</li>
+        <li>So: no unconditional guarantee of monotonic improvement any more.</li>
+      </ul>
+    </div>
+    <div class="w8-gauss" data-mode="kl"></div>
+  </div>
+  <aside class="notes">Credit the student: clipping the gradient norm bounds the step in parameter space, a sensible instinct. TRPO bounds the step in policy space instead. Widget: fix Δμ = 1 and decrease σ from 1 to 0.2: KL goes from 0.5 to 12.5. A Euclidean step in θ = (μ, log σ) would treat both the same. The PPO TA session continues from here (clip the ratio instead of constraining KL).</aside>
+</section>
+
+<!-- 21 -->
+<section class="slide" id="trpo-algo">
+  <h2>Solving the trust-region problem: the natural gradient</h2>
+  <div class="goto-row"><button class="goto-btn" onclick="event.stopPropagation(); RLDeck.go(RLDeck.slides.indexOf(document.getElementById('app-lagrange')))">Lagrange multipliers (Appendix A) →</button></div>
+  <p style="margin:-6px 0 4px; font-size:18px">Slide 24: $\;\max_\theta L(\theta)\;$ s.t. $\;\bar D(\theta) \le \delta$, &nbsp;with $\bar D(\theta) = \E_{s}\big[D_{\rm KL}\big(\pi_{\rm old}(\cdot|s)\Vert\pi_\theta(\cdot|s)\big)\big]$. Both are nonlinear in $\theta$: approximate them around $\theta_{\rm old}$, with $\Delta = \theta - \theta_{\rm old}$.</p>
+  <div class="cols" style="grid-template-columns: minmax(0,1.25fr) minmax(0,0.75fr); gap: 18px; align-items:start">
+    <div>
+    <div class="pg-stack" style="font-size:17px">
+      <div class="pg-step fragment">
+        <div>$$\textbf{1. Objective, first order:}\quad L(\theta_{\rm old} + \Delta) \approx L(\theta_{\rm old}) + g^\top \Delta, \qquad g = \nabla_\theta L(\theta_{\rm old})$$</div>
+        <div class="pg-note">$g$ is the usual policy gradient (slide 22).</div>
+      </div>
+      <div class="pg-step fragment">
+        <div>$$\textbf{2. Constraint, second order:}\quad \bar D(\theta_{\rm old} + \Delta) \approx \tfrac12\, \Delta^\top \htmlClass{pg-hl}{F}\, \Delta, \qquad F = \nabla^2_\theta \bar D(\theta)\big|_{\theta_{\rm old}}$$</div>
+        <div class="pg-note">$\bar D(\theta_{\rm old}) = 0$ is its minimum: value and gradient vanish, only the curvature $F$ remains. $F$ is the <b>Fisher information</b>, $F = \E_{s,\,a\sim\pi_{\rm old}}\big[\nabla_\theta \log\pi_\theta\, \nabla_\theta \log\pi_\theta^\top\big]$: how fast the <b>policy</b> changes in each direction of $\theta$. Slide 24's example: for the mean of $\mathcal N(\mu,\sigma^2)$, $D_{\rm KL} = \Delta\mu^2/2\sigma^2$, so $F = 1/\sigma^2$.</div>
+      </div>
+      <div class="pg-step fragment">
+        <div>$$\textbf{3. Solve:}\quad \max_\Delta\, g^\top \Delta \;\;\text{s.t.}\;\; \tfrac12 \Delta^\top F \Delta \le \delta \quad\Longrightarrow\quad \htmlClass{pg-hl}{\Delta^\star = \sqrt{\frac{2\delta}{g^\top F^{-1} g}}\; F^{-1} g}$$</div>
+        <div class="pg-note">Lagrangian (Appendix A): $g = \lambda F \Delta$, so $\Delta \propto F^{-1} g$, the <b>natural gradient</b>. The objective is linear, so the constraint is active: scale $\Delta$ to $\tfrac12 \Delta^\top F \Delta = \delta$.</div>
+      </div>
+    </div>
+      <div class="box algo fragment" style="margin:2px 0 0; padding:4px 12px; font-size:15px; line-height:1.3"><span class="box-title">TRPO</span>
+        Repeat: collect <b>fresh</b> trajectories with $\pi_{\rm old}$ → fit the critic, estimate $\hat A$ → $g$ and $F$ from the batch → step $\Delta^\star$ → $\pi_{\rm old} \leftarrow \pi_\theta$.<br>
+        <span class="muted">In practice: conjugate gradient (never form $F^{-1}$), damping, backtracking line search on the true $L$ and $\bar D$.</span></div>
+    </div>
+    <div>
+      <div class="w8-trust"></div>
+
+    </div>
+  </div>
+  <aside class="notes">Read this as the continuation of slide 24: same problem, now solved approximately. Step 1: the surrogate is linear to first order, and its gradient at θ_old is the vanilla policy gradient (slide 22). Step 2: the average KL is zero at θ_old and that is its minimum, so the first non-trivial term is quadratic; its Hessian F is the Fisher information matrix (equality under the usual regularity conditions). F measures distances in policy space: the Gaussian example of slide 24 gives F = 1/σ² for the mean, so with a small σ the same parameter step is a big change of behaviour, and the trust region is short in that direction. Step 3: maximising a linear function over an ellipse; the Lagrangian condition g = λFΔ gives the direction F⁻¹g (the natural gradient, Amari 1998; Kakade 2001), and the size comes from the active constraint. Figure: grey lines are level sets of gᵀΔ; the blue ellipse is the KL trust region in parameter space; the best point is along F⁻¹g (green), not along g. If short on time, skip the details of step 2, not the algorithm box. Compatible function approximation (Lecture 7, Appendix D) said the natural gradient is exactly the critic weights w: that appendix is the bridge, for students who are curious.</aside>
+</section>
+
+<!-- ============================================================ PART IV -->
+<section class="slide" id="synthesis">
+  <h2>Two kinds of regularisation, revisited</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 20px; font-size:16px; line-height:1.3">
+    <div class="box theorem" style="margin:0; padding:6px 14px"><span class="box-title">SAC · regularise the objective</span>
+      <b>Objective</b>: $J_\alpha(\pi) = \E_\pi\big[\sum_t \gamma^t \big(r_t + \alpha\,\mathcal H(\pi(\cdot|s_t))\big)\big]$: changes the <b>optimal policy</b>.<br>
+      <b>Critic</b>: two soft $Q_{\phi_i}$ + slow targets $Q_{\bar\phi_i}$, on replay data:
+      $$L_Q(\phi) = \E_{\mathcal D}\big[(Q_\phi(s,a) - y)^2\big]$$
+      $$y = r + \gamma\big[\min_i Q_{\bar\phi_i}(s',a') - \alpha\log\pi_\theta(a'|s')\big],\quad a' \sim \pi_\theta(\cdot|s')$$
+      <b>Actor</b>: KL projection onto the Boltzmann policy, <b>pathwise</b> gradient with $a = f_\theta(s,\varepsilon)$:
+      $$L_\pi(\theta) = \E_{s\sim\mathcal D,\,\varepsilon}\big[\alpha \log\pi_\theta(a|s) - \min_i Q_{\phi_i}(s,a)\big]$$
+      <span class="muted">Off-policy (replay buffer) · temperature $\alpha$, tuned automatically · target networks.</span></div>
+    <div class="box definition fragment" style="margin:0; padding:6px 14px"><span class="box-title">TRPO · regularise the update</span>
+      <b>Objective</b>: the standard return $J(\pi)$: changes the <b>route</b> to its optimum.<br>
+      <b>Critic</b>: $V_\phi$ on fresh batches, advantages $\hat A$ from TD errors $\delta$:
+      $$L_V(\phi) = \E_{\rm old}\big[(V_\phi(s) - \hat G)^2\big]$$
+      <b>Actor</b>: importance-weighted surrogate in a KL ball, <b>natural-gradient</b> step:
+      $$\max_\theta\, \E_{\rm old}\Big[\tfrac{\pi_\theta(a|s)}{\pi_{\rm old}(a|s)}\hat A(s,a)\Big] \;\;\text{s.t.}\;\; \E_s\big[D_{\rm KL}(\pi_{\rm old}\Vert\pi_\theta)\big] \le \delta \;\;\Rightarrow\;\; \Delta^\star \propto F^{-1} g$$
+      <span class="muted">On-policy (one batch per step) · KL radius $\delta$ · conjugate gradient + line search.</span></div>
+  </div>
+  <div class="cols" style="grid-template-columns: minmax(0,1.2fr) minmax(0,0.8fr); gap: 20px; margin-top:10px; font-size:17px; align-items:center">
+    <div class="box discuss fragment" style="margin:0; padding:6px 14px"><span class="box-title">Question</span>Could we use a trust-region method to optimise an entropy-regularised objective?
+      <span class="fragment"><b>Yes</b>: the ideas are complementary.</span></div>
+    <div class="fragment"><b>TA sessions</b><br><b>PPO</b> (TRPO branch): Wednesday 23 December, morning, online.<br>DDPG / TD3 (SAC branch).</div>
+  </div>
+  <aside class="notes">Five minutes. Read the two columns side by side: what each one optimises, how its critic is trained, what its actor minimises or maximises. Both use KL, between different distributions and for different purposes: SAC projects the actor onto the Boltzmann policy of its critic; TRPO bounds the distance from the old policy. Gradients: SAC differentiates through the action (pathwise, needs ∇_a Q); TRPO uses the likelihood ratio (score function) and preconditions it with F⁻¹. The last question has many answers in the literature (e.g. PPO with an entropy bonus, mirror-descent / KL-regularised policy iteration). Close the loop with slide 6: SAC addressed exploration (entropy) and sample efficiency (replay); TRPO addressed unstable updates. PPO TA session: 23 December, morning, online.</aside>
+</section>
+
+<section class="slide" id="guest">
+  <h2><span class="kicker">Next lecture · guest lecture</span>Distributional reinforcement learning</h2>
+  <div class="cols" style="grid-template-columns: minmax(0,1fr) 190px; gap: 22px; align-items:stretch">
+    <div class="box definition" style="margin:0; padding:8px 16px; font-size:17px; line-height:1.35"><span class="box-title">Speaker</span>
+      <p style="margin:0 0 4px; font-size:23px"><b>Prof. Carlo D'Eramo</b></p>
+      Professor of Reinforcement Learning and Computational Decision-Making, <b>University of Würzburg</b> (CAIDAS).
+      <span class="muted" style="font-size:15px">PhD Politecnico di Milano (2019); postdoc at TU Darmstadt (Intelligent Autonomous Systems); LiteRL group leader at hessian.AI.</span><br>
+      <span style="font-size:15px">Research: making RL more efficient and practical; transfer, curriculum and multi-task learning.</span>
+    </div>
+    <div style="position:relative; border-radius:10px; overflow:hidden; background:#eef0ea; min-height:170px">
+      <img src="carlo-deramo.jpg" alt="Carlo D'Eramo" style="width:100%; height:100%; object-fit:cover; display:block" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'">
+      <div style="display:none; position:absolute; inset:0; align-items:center; justify-content:center; text-align:center; font-size:14px; color:#8a9086; padding:10px">photo<br>carlo-deramo.jpg<br>(same folder)</div>
+    </div>
+  </div>
+  <div class="cols" style="grid-template-columns: minmax(0,0.95fr) minmax(0,1.05fr); gap: 22px; margin-top:10px; align-items:start; font-size:17px; line-height:1.3">
+    <div>
+      <b>A teaser: a two-armed bandit.</b> Two restaurants, rated in stars. Our critics would only learn the <b>expected</b> rating:
+      $$Q(a) = \E[R \mid A = a] \quad\Rightarrow\quad Q(\text{A}) = Q(\text{B}) = 3.25$$
+      <div class="fragment">Same $Q$, very different experiences. Distributional RL learns the <b>whole distribution</b> of the return, $Z^\pi(s,a)$:
+        $$Z^\pi(s,a) \overset{D}{=} R + \gamma\, Z^\pi(S', A')$$</div>
+      <p class="muted fragment" style="margin:4px 0 0; font-size:15px">Which one for a quiet lunch? For a special evening? What does a critic that only learns the mean throw away?</p>
+    </div>
+    <div><svg viewBox="0 0 460 236" style="width:100%;max-width:460px;height:auto;display:block" aria-label="Star-rating distributions of two restaurants with the same mean">
+          <line x1="40" x2="446" y1="170" y2="170" stroke="#8a9086"/>
+          <text x="34" y="175.0" font-size="12" text-anchor="end" fill="#8a9086">0%</text><line x1="40" x2="446" y1="170.0" y2="170.0" stroke="#e4e4dc"/>
+          <text x="34" y="128.3" font-size="12" text-anchor="end" fill="#8a9086">20%</text><line x1="40" x2="446" y1="123.3" y2="123.3" stroke="#e4e4dc"/>
+          <text x="34" y="81.7" font-size="12" text-anchor="end" fill="#8a9086">40%</text><line x1="40" x2="446" y1="76.7" y2="76.7" stroke="#e4e4dc"/>
+          <text x="34" y="35.0" font-size="12" text-anchor="end" fill="#8a9086">60%</text><line x1="40" x2="446" y1="30.0" y2="30.0" stroke="#e4e4dc"/>
+          <rect x="81.6" y="76.7" width="29.2" height="93.3" fill="#b5541c" rx="2"/>
+          <text x="80.6" y="188" font-size="15" text-anchor="middle" fill="#4a4f47">★</text>
+          <rect x="131.6" y="146.7" width="29.2" height="23.3" fill="#2b5b84" rx="2"/>
+          <rect x="162.8" y="158.3" width="29.2" height="11.7" fill="#b5541c" rx="2"/>
+          <text x="161.8" y="188" font-size="15" text-anchor="middle" fill="#4a4f47">★★</text>
+          <rect x="212.8" y="41.7" width="29.2" height="128.3" fill="#2b5b84" rx="2"/>
+          <text x="243.0" y="188" font-size="15" text-anchor="middle" fill="#4a4f47">★★★</text>
+          <rect x="294.0" y="88.3" width="29.2" height="81.7" fill="#2b5b84" rx="2"/>
+          <text x="324.2" y="188" font-size="15" text-anchor="middle" fill="#4a4f47">★★★★</text>
+          <rect x="406.4" y="41.7" width="29.2" height="128.3" fill="#b5541c" rx="2"/>
+          <text x="405.4" y="188" font-size="15" text-anchor="middle" fill="#4a4f47">★★★★★</text>
+          <line x1="263.3" x2="263.3" y1="26" y2="170" stroke="#1b1d1a" stroke-dasharray="3 3"/>
+          <text x="267.3" y="36" font-size="14" fill="#1b1d1a">same mean: 3.25 ★</text>
+          <rect x="44" y="196" width="12" height="12" fill="#2b5b84" rx="2"/><text x="62" y="207" font-size="14" fill="#1b1d1a">A: always okay</text>
+          <rect x="200" y="196" width="12" height="12" fill="#b5541c" rx="2"/><text x="218" y="207" font-size="14" fill="#1b1d1a">B: amazing or terrible</text>
+        </svg></div>
+  </div>
+  <aside class="notes">Introduce Carlo D'Eramo (University of Würzburg), who gives the next lecture as a guest. Background from his university pages: professor of Reinforcement Learning and Computational Decision-Making at Würzburg (CAIDAS) since November 2022; PhD at Politecnico di Milano (2019) on exploiting uncertainty in Bellman updates and exploration; postdoc at TU Darmstadt (IAS); leader of the LiteRL group at hessian.AI. Photo: the frame shows carlo-deramo.jpg from the lecture folder when the file is there. Teaser: a two-armed bandit (no states). Restaurant A is always okay (mostly 3–4 stars); restaurant B is either a 5-star evening or a 1-star disaster. Both have mean rating 3.25, so any critic that learns an expectation (Q, V, the soft Q of SAC) cannot tell them apart. Distributional RL keeps the distribution of the return (the D over the equals sign: equality in distribution), which matters for risk-sensitive decisions and, empirically, for learning good representations in deep RL.</aside>
+</section>
+
+<section class="slide" id="refs">
+  <h2>References</h2>
+  <ul class="small">
+    <li>Haarnoja, Zhou, Abbeel, Levine (2018a). <a href="https://proceedings.mlr.press/v80/haarnoja18b.html">Soft Actor-Critic</a>. ICML. Soft policy iteration (Lemma 2, Theorem 1); reparametrised actor gradient, eq. (13).</li>
+    <li>Haarnoja et al. (2018b). <a href="https://arxiv.org/abs/1812.05905">Soft Actor-Critic Algorithms and Applications</a>. arXiv:1812.05905. Automatic temperature (§5); two Q-functions (§6); tanh action bounds (Appendix C).</li>
+    <li>Fujimoto, van Hoof, Meger (2018). <a href="https://arxiv.org/abs/1802.09477">Addressing Function Approximation Error in Actor-Critic Methods</a>. ICML. TD3; the minimum of two critics against over-estimation.</li>
+    <li>Schulman, Levine, Moritz, Jordan, Abbeel (2015). <a href="https://proceedings.mlr.press/v37/schulman15.html">Trust Region Policy Optimization</a>. ICML. Sections 2–4.</li>
+    <li>Kakade, Langford (2002). Approximately optimal approximate reinforcement learning. ICML. (Performance difference lemma.)</li>
+    <li>OpenAI <a href="https://spinningup.openai.com/en/latest/user/algorithms.html">Spinning Up: RL algorithms</a>. Implementation-oriented reading.</li>
+  </ul>
+</section>
+
+<!-- ============================================================ APPENDIX -->
+<section class="slide section">
+  <div class="num">Appendix</div>
+  <h2>Background</h2>
+</section>
+
+<section class="slide" id="app-lagrange">
+  <h2><span class="kicker">Appendix A</span>Constrained optimisation: Lagrange multipliers</h2>
+  <div class="goto-row"><button class="goto-btn" onclick="event.stopPropagation(); RLDeck.go(RLDeck.slides.indexOf(document.getElementById('soft-improve')))">← back to soft policy improvement</button></div>
+  <div class="cols" style="grid-template-columns: minmax(0,1.15fr) minmax(0,0.85fr); gap: 22px; font-size:17px; line-height:1.3">
+    <div>
+      <div class="box definition" style="margin:0 0 8px; padding:6px 14px"><span class="box-title">Problem</span>
+        $\displaystyle \max_{x}\; f(x) \quad \text{s.t.} \quad g(x) = c$
+        <span class="muted">&nbsp; Slide 11: $x = p$, $f$ = expected $Q$ + $\alpha\,\times$ entropy, $g(p) = \sum_a p(a)$, $c = 1$.</span></div>
+      <p style="margin:0 0 6px"><b>Geometry.</b> At a constrained maximum $x^\star$, moving <b>along</b> the constraint cannot increase $f$. So $\nabla f(x^\star)$ is orthogonal to the constraint, i.e. parallel to $\nabla g(x^\star)$:
+        $\;\nabla f(x^\star) = \lambda\, \nabla g(x^\star)$ for some $\lambda \in \R$.</p>
+      <div class="box theorem fragment" style="margin:0 0 8px; padding:6px 14px"><span class="box-title">The Lagrangian packages this</span>
+        $$\mathcal L(x, \lambda) = f(x) + \lambda\,\big(c - g(x)\big)$$
+        $\nabla_x \mathcal L = 0 \iff \nabla f = \lambda \nabla g$ (stationarity), &nbsp; $\partial_\lambda \mathcal L = 0 \iff g(x) = c$ (feasibility).<br>
+        <b>Recipe</b>: solve $\nabla_x \mathcal L = 0$ for $x(\lambda)$, then choose $\lambda$ so that $g(x(\lambda)) = c$. <span class="muted">On slide 11, choosing $\lambda$ = normalising the softmax.</span></div>
+      <div class="box practice fragment" style="margin:0 0 8px; padding:6px 14px"><span class="box-title">Convex case: the stationary point is the answer</span>
+        If $f$ is concave and the constraints are affine, every point satisfying both conditions is a <b>global</b> maximum (unique if $f$ is strictly concave). Slide 11: entropy is strictly concave, $\sum_a p(a) = 1$ is linear.</div>
+      <p class="small fragment" style="margin:0"><b>Inequalities</b> $h(x) \le \delta$ (the KL constraint of TRPO, slides 24–25): a multiplier $\mu \ge 0$ and <b>complementary slackness</b> $\mu\,(h(x) - \delta) = 0$ (KKT conditions). Either the constraint is inactive ($\mu = 0$) or the optimum sits on its boundary. Slide 11's $p(a) \ge 0$ is inactive: $e^{Q(a)/\alpha} > 0$.</p>
+    </div>
+    <div>
+      <svg viewBox="0 0 440 430" style="width:100%;max-width:430px;height:auto;display:block" aria-label="Level sets of f, the constraint line, and the tangency point where the two gradients are parallel">
+        <defs>
+          <clipPath id="lgClip"><rect x="0" y="0" width="440" height="430"/></clipPath>
+          <marker id="lgG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f5a24"/></marker>
+          <marker id="lgB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2b5b84"/></marker>
+          <marker id="lgO" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b5541c"/></marker>
+        </defs>
+        <g clip-path="url(#lgClip)">
+          <!-- axes -->
+          <line x1="26" y1="380" x2="430" y2="380" stroke="#8a9086"/><line x1="60" y1="414" x2="60" y2="14" stroke="#8a9086"/>
+          <text x="428" y="400" font-size="15" text-anchor="end" fill="#4a4f47">x₁ = p(a₁)</text><text x="68" y="24" font-size="15" fill="#4a4f47">x₂ = p(a₂)</text>
+          <!-- level sets of the concave objective f (maximum at the centre) -->
+          <g fill="none" stroke="#1b1d1a" stroke-width="1.4" opacity=".55">
+            <ellipse cx="281" cy="193" rx="93.1" ry="65.8"/><ellipse cx="281" cy="193" rx="147.2" ry="104.1"/><ellipse cx="281" cy="193" rx="240.4" ry="170"/>
+          </g>
+          <ellipse cx="281" cy="193" rx="194.3" ry="137.4" fill="none" stroke="#1b1d1a" stroke-width="2.4"/>
+          <circle cx="281" cy="193" r="4" fill="#1b1d1a"/><text x="289" y="188" font-size="14" fill="#1b1d1a">max f</text>
+          <!-- constraint g(x) = x1 + x2 = 1, the simplex in bold -->
+          <line x1="26" y1="176" x2="264" y2="414" stroke="#2b5b84" stroke-width="2" stroke-dasharray="6 4"/>
+          <line x1="60" y1="210" x2="230" y2="380" stroke="#2b5b84" stroke-width="5" stroke-linecap="round"/>
+          <text x="236" y="410" font-size="15" fill="#2b5b84" font-weight="700">g(x) = x₁ + x₂ = 1</text>
+          <!-- a non-optimal feasible point: grad f has a component along the constraint -->
+          <line x1="204.5" y1="354.5" x2="218.3" y2="296.1" stroke="#b5541c" stroke-width="2.5" marker-end="url(#lgO)"/>
+          <line x1="204.5" y1="354.5" x2="176.2" y2="326.2" stroke="#b5541c" stroke-width="2.5" stroke-dasharray="4 3" marker-end="url(#lgO)"/>
+          <circle cx="204.5" cy="354.5" r="5" fill="#fff" stroke="#b5541c" stroke-width="2"/>
+          <text x="224" y="300" font-size="14" fill="#b5541c">∇f: can still climb</text><text x="224" y="317" font-size="14" fill="#b5541c">along the constraint</text>
+          <!-- the constrained optimum: grad f parallel to grad g -->
+          <line x1="122.3" y1="272.3" x2="182.3" y2="212.3" stroke="#2f5a24" stroke-width="3.5" marker-end="url(#lgG)"/>
+          <line x1="122.3" y1="272.3" x2="150.3" y2="244.3" stroke="#2b5b84" stroke-width="3" marker-end="url(#lgB)" transform="translate(-9 9)"/>
+          <circle cx="122.3" cy="272.3" r="6" fill="#2f5a24"/>
+          <text x="112" y="300" font-size="16" fill="#2f5a24" font-weight="700" text-anchor="end">x*</text>
+          <text x="172" y="196" font-size="16" fill="#2f5a24" font-weight="700" text-anchor="end">∇f(x*) = λ ∇g(x*)</text>
+        </g>
+      </svg>
+      <p class="small muted center" style="margin:2px 0 0">Two actions: the simplex is the bold segment. Ellipses: level sets of a concave $f$.</p>
+    </div>
+  </div>
+  <aside class="notes">Background for slide 11 (and the Lagrangian step on slide 25, TRPO). The picture: f increases towards the black dot; the feasible set is the blue line. At the orange point the gradient of f has a component along the line (dashed), so we can still improve without leaving the constraint. At x* the level set of f is tangent to the line: ∇f is orthogonal to the line, hence parallel to ∇g; the proportionality factor is the multiplier λ. The Lagrangian turns "maximise f on the constraint" into "find a stationary point of an unconstrained function of (x, λ)". Interpretation of λ, if asked: λ = d f*/dc, the rate at which the optimal value changes if the constraint level c is relaxed (a "shadow price"). For slide 11: ∂L/∂p(a) = Q(a) − α(log p(a) + 1) − λ = 0 gives p(a) ∝ e^{Q(a)/α}; the constraint Σ p = 1 fixes λ = α log Σ_b e^{Q(b)/α} − α, so the optimal value is the soft maximum α log Σ e^{Q/α} (slide 12). For TRPO: maximise gᵀΔ s.t. ½ΔᵀFΔ ≤ δ; the constraint is active (the objective is linear, so the optimum is on the boundary), and ∇: g − λFΔ = 0 gives Δ ∝ F⁻¹g.</aside>
+</section>
+
+</main>
+
+<script src="../assets/katex/katex.min.js"></script>
+<script src="../assets/katex/auto-render.min.js"></script>
+<script src="../assets/macros.js"></script>
+<script src="../assets/l8-cartpole-actor.js"></script>
+<script src="../assets/l8.js"></script>
+<script src="../assets/deck.js"></script>
+</body>
+</html>
